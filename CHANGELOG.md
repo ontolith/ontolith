@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A backdated write on a `time_varying` property replaced the current value (#206, KI-118).**
+  Recording an older value after a newer one superseded the newer assertion and closed it with a
+  `valid_to` earlier than its own `valid_from`. Now the newer value stays current and the older one
+  is closed where the newer one begins (ADR-0057). Filling a gap in history (A from Jan, B from
+  Mar, then C from Feb) also pulls the superseded A back to end at Feb, so differing values never
+  overlap in valid time. A retried backdated write is still absorbed as a repeat, and a
+  `cardinality="many"` `supersedes` hint naming a later-starting assertion is refused with
+  `ValidationError`. Rows written with an inverted window by earlier releases are not repaired.
+  For direct callers of `ontolith.govern.route()`: `Supersede` gains an optional `close_incoming_at`
+  field and `route()` an optional `superseded` argument. A caller that handles `Supersede` must set
+  the incoming `valid_to` to `close_incoming_at` when it is set, and must not assume `targets` is
+  non-empty.
+
 ## [1.2.1] - 2026-11-08
 
 This patch release hardens the audit tables against a raw-connection bypass and finishes two display
