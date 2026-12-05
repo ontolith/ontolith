@@ -6,9 +6,11 @@ through the storage layer. All tests use injected clocks and IDs.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from conformance.conftest import KbFactory
 from ontolith import Ontology
@@ -1825,3 +1827,290 @@ class TestValidityWindowWriteAPI:
         assertion = kb.assert_literal(entity.id, "Person.name", "Ada", "Text", AUTHOR)
         assert assertion.valid_from == assertion.asserted_at
         assert assertion.valid_to is None
+
+
+class TestBackdatedTimeVaryingWrite:
+    """#206 / ADR-0057: on a cardinality="single" time_varying property, an
+    incoming assertion supersedes only the overlapping assertions that start
+    before it (or at the same instant). An overlapping one that starts after
+    it is left untouched; the incoming window closes at that assertion's
+    valid_from instead. No assertion may end with valid_to < valid_from."""
+
+    JAN = datetime(2026, 1, 1, tzinfo=UTC)
+    FEB = datetime(2026, 2, 1, tzinfo=UTC)
+    MAR = datetime(2026, 3, 1, tzinfo=UTC)
+    APR = datetime(2026, 4, 1, tzinfo=UTC)
+
+    # -- Pure routing ------------------------------------------------------
+
+    def test_backdated_write_does_not_supersede_later_assertion(self) -> None:
+        existing = [_assertion("a-new", "new", valid_from=self.MAR)]
+        incoming = _assertion("a-old", "old", valid_from=self.JAN)
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert isinstance(result, Supersede)
+        assert result.targets == []
+        assert result.close_incoming_at == self.MAR
+
+    def test_backdated_write_between_two_supersedes_earlier_and_closes_at_later(self) -> None:
+        existing = [
+            _assertion("a-1", "first", valid_from=self.JAN, valid_to=self.MAR),
+            _assertion("a-2", "third", valid_from=self.MAR),
+        ]
+        incoming = _assertion("a-3", "second", valid_from=self.FEB)
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert isinstance(result, Supersede)
+        assert result.targets == ["a-1"]
+        assert result.close_incoming_at == self.MAR
+
+    def test_backdated_write_closes_at_earliest_later_start(self) -> None:
+        existing = [
+            _assertion("a-1", "x", valid_from=self.APR),
+            _assertion("a-2", "y", valid_from=self.MAR, valid_to=self.APR),
+        ]
+        incoming = _assertion("a-3", "z", valid_from=self.JAN)
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert isinstance(result, Supersede)
+        assert result.targets == []
+        assert result.close_incoming_at == self.MAR
+
+    def test_forward_write_has_no_incoming_close(self) -> None:
+        existing = [_assertion("a-1", "old", valid_from=self.JAN)]
+        incoming = _assertion("a-2", "new", valid_from=self.MAR)
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert isinstance(result, Supersede)
+        assert result.targets == ["a-1"]
+        assert result.close_incoming_at is None
+
+    def test_same_start_still_supersedes(self) -> None:
+        existing = [_assertion("a-1", "old", valid_from=self.JAN)]
+        incoming = _assertion("a-2", "new", valid_from=self.JAN)
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert isinstance(result, Supersede)
+        assert result.targets == ["a-1"]
+        assert result.close_incoming_at is None
+
+    def test_backdated_write_with_later_same_value_is_not_closed(self) -> None:
+        """Only a differing value bounds the incoming window, matching the
+        value test supersession itself applies (SPEC §10.2)."""
+        existing = [_assertion("a-1", "same", valid_from=self.MAR)]
+        incoming = _assertion("a-2", "same", valid_from=self.JAN)
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert isinstance(result, Activate)
+
+    def test_superseded_predecessor_containing_incoming_start_is_a_target(self) -> None:
+        """Gap fill: C lands inside superseded A's window, so A is trimmed."""
+        superseded = [
+            _assertion("a-1", "first", valid_from=self.JAN, valid_to=self.MAR, status="superseded")
+        ]
+        existing = [_assertion("a-2", "third", valid_from=self.MAR)]
+        incoming = _assertion("a-3", "second", valid_from=self.FEB)
+        result = route(
+            incoming, existing=existing, temporality="time_varying", superseded=superseded
+        )
+        assert result == Supersede(targets=["a-1"], close_incoming_at=self.MAR)
+
+    def test_later_superseded_assertion_bounds_incoming(self) -> None:
+        superseded = [
+            _assertion("a-1", "x", valid_from=self.MAR, valid_to=self.APR, status="superseded")
+        ]
+        existing = [_assertion("a-2", "y", valid_from=self.APR)]
+        incoming = _assertion("a-3", "z", valid_from=self.JAN)
+        result = route(
+            incoming, existing=existing, temporality="time_varying", superseded=superseded
+        )
+        assert result == Supersede(targets=[], close_incoming_at=self.MAR)
+
+    def test_active_target_listed_before_superseded_target(self) -> None:
+        """`supersedes` links to targets[0]; a current predecessor wins."""
+        superseded = [
+            _assertion("a-1", "x", valid_from=self.JAN, valid_to=self.MAR, status="superseded")
+        ]
+        existing = [_assertion("a-2", "y", valid_from=self.FEB)]
+        incoming = _assertion("a-3", "z", valid_from=self.FEB)
+        result = route(
+            incoming, existing=existing, temporality="time_varying", superseded=superseded
+        )
+        assert isinstance(result, Supersede)
+        assert result.targets == ["a-2", "a-1"]
+
+    def test_superseded_history_ignored_for_many_cardinality(self) -> None:
+        superseded = [
+            _assertion("a-1", "x", valid_from=self.MAR, valid_to=self.APR, status="superseded")
+        ]
+        incoming = _assertion("a-2", "y", valid_from=self.JAN)
+        result = route(
+            incoming,
+            existing=[],
+            temporality="time_varying",
+            cardinality="many",
+            superseded=superseded,
+        )
+        assert isinstance(result, Activate)
+
+    def test_existing_without_valid_from_is_superseded(self) -> None:
+        """A None valid_from means "always started": never later than incoming."""
+        # Validation defaults valid_from; model_copy skips it to reach the None case.
+        existing = [_assertion("a-1", "old").model_copy(update={"valid_from": None})]
+        incoming = _assertion("a-2", "new", valid_from=self.JAN)
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert result == Supersede(targets=["a-1"])
+
+    def test_incoming_without_valid_from_is_bounded_by_dated_existing(self) -> None:
+        existing = [_assertion("a-1", "old", valid_from=self.MAR)]
+        incoming = _assertion("a-2", "new").model_copy(update={"valid_from": None})
+        result = route(incoming, existing=existing, temporality="time_varying")
+        assert result == Supersede(targets=[], close_incoming_at=self.MAR)
+
+    def test_many_hint_naming_later_starting_target_raises(self) -> None:
+        existing = [_assertion("a-1", "VP Sales", valid_from=self.MAR)]
+        incoming = _assertion("a-2", "AVP Sales", valid_from=self.JAN)
+        with pytest.raises(ValueError, match="starts after"):
+            route(
+                incoming,
+                existing=existing,
+                temporality="time_varying",
+                cardinality="many",
+                supersedes_hint="a-1",
+            )
+
+    # -- End to end (issue #206 repro) --------------------------------------
+
+    def test_backdated_write_keeps_newer_value_current(self, make_kb: KbFactory) -> None:
+        kb = _kb(make_kb)
+        entity = kb.create_entity("Person", author=AUTHOR)
+        kb.assert_literal(entity.id, "Person.employer", "new", "Text", ADMIN, valid_from=self.MAR)
+        old = kb.assert_literal(
+            entity.id, "Person.employer", "old", "Text", ADMIN, valid_from=self.JAN
+        )
+        assert old.status == "active"
+        assert old.valid_to == self.MAR
+        assert old.supersedes is None
+
+        rows = kb.assertions(subject=entity.id, predicate="Person.employer", status=None)
+        by_value = {a.value: a for a in rows}
+        assert by_value["new"].status == "active"
+        assert by_value["new"].valid_from == self.MAR
+        assert by_value["new"].valid_to is None
+        for a in rows:
+            assert a.valid_to is None or a.valid_from is None or a.valid_to >= a.valid_from
+
+    def test_gap_fill_trims_superseded_predecessor(self, make_kb: KbFactory) -> None:
+        """A from Jan, B from Mar, then C from Feb: windows end up
+        A [Jan, Feb), C [Feb, Mar), B [Mar, open), and C supersedes A."""
+        kb = _kb(make_kb)
+        entity = kb.create_entity("Person", author=AUTHOR)
+        a = kb.assert_literal(entity.id, "Person.employer", "A", "Text", ADMIN, valid_from=self.JAN)
+        b = kb.assert_literal(entity.id, "Person.employer", "B", "Text", ADMIN, valid_from=self.MAR)
+        c = kb.assert_literal(entity.id, "Person.employer", "C", "Text", ADMIN, valid_from=self.FEB)
+
+        rows = {
+            r.id: r
+            for r in kb.assertions(subject=entity.id, predicate="Person.employer", status=None)
+        }
+        assert (rows[a.id].status, rows[a.id].valid_from, rows[a.id].valid_to) == (
+            "superseded",
+            self.JAN,
+            self.FEB,
+        )
+        assert (rows[c.id].status, rows[c.id].valid_from, rows[c.id].valid_to) == (
+            "active",
+            self.FEB,
+            self.MAR,
+        )
+        assert rows[c.id].supersedes == a.id
+        assert (rows[b.id].status, rows[b.id].valid_to) == ("active", None)
+        assert rows[b.id].supersedes == a.id  # B's own link is unchanged
+
+    def test_retried_backdated_write_is_absorbed(self, make_kb: KbFactory) -> None:
+        """ADR-0054: repeating the same backdated write must return the
+        already-persisted (truncated) assertion, not write a second one."""
+        kb = _kb(make_kb)
+        entity = kb.create_entity("Person", author=AUTHOR)
+        kb.assert_literal(entity.id, "Person.employer", "new", "Text", ADMIN, valid_from=self.MAR)
+        first = kb.assert_literal(
+            entity.id, "Person.employer", "old", "Text", ADMIN, valid_from=self.JAN
+        )
+        again = kb.assert_literal(
+            entity.id, "Person.employer", "old", "Text", ADMIN, valid_from=self.JAN
+        )
+        assert again.id == first.id
+        rows = kb.assertions(subject=entity.id, predicate="Person.employer", status=None)
+        assert len(rows) == 2
+
+
+def _tv_kb(make_kb: KbFactory) -> Ontology:
+    """A KB with unbounded ids for write-sequence properties."""
+    kb = make_kb(FixedClock(T0))
+    kb.create_principal(ADMIN, kind="human", auth_method="oidc", default_capability="admin")
+    kb.apply_schema(
+        SchemaIR(
+            namespace="default",
+            version=1,
+            concepts={
+                "Person": ConceptDef(
+                    name="Person",
+                    properties={
+                        "employer": PropertyDef(
+                            name="employer", value_type="Text", temporality="time_varying"
+                        ),
+                    },
+                ),
+            },
+        ),
+        author=ADMIN,
+    )
+    return kb
+
+
+_writes = st.lists(
+    st.tuples(
+        st.integers(min_value=0, max_value=120),
+        st.sampled_from(["A", "B", "C"]),
+        st.one_of(st.none(), st.integers(min_value=1, max_value=60)),
+    ),
+    min_size=1,
+    max_size=8,
+)
+
+
+@settings(
+    max_examples=40,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(writes=_writes)
+def test_time_varying_write_sequence_keeps_windows_sound(
+    make_kb: KbFactory, writes: list[tuple[int, str, int | None]]
+) -> None:
+    """#206 / ADR-0057: whatever order writes arrive in on a single-value
+    time_varying property, no window ends before it starts, and no two
+    non-retracted assertions with differing values overlap in valid time."""
+    kb = _tv_kb(make_kb)
+    subject = kb.create_entity("Person", author=ADMIN).id
+    for start, value, length in writes:
+        valid_from = T0 + timedelta(days=start)
+        valid_to = valid_from + timedelta(days=length) if length is not None else None
+        kb.assert_literal(
+            subject,
+            "Person.employer",
+            value,
+            "Text",
+            ADMIN,
+            valid_from=valid_from,
+            valid_to=valid_to,
+        )
+
+    rows = [
+        r
+        for r in kb.assertions(subject=subject, predicate="Person.employer", status=None)
+        if r.status != "retracted"
+    ]
+    for r in rows:
+        assert r.valid_to is None or r.valid_from is None or r.valid_to >= r.valid_from
+    for i, x in enumerate(rows):
+        for y in rows[i + 1 :]:
+            if x.value == y.value:
+                continue
+            x_end = x.valid_to or datetime.max.replace(tzinfo=UTC)
+            y_end = y.valid_to or datetime.max.replace(tzinfo=UTC)
+            assert not (x.valid_from < y_end and y.valid_from < x_end), (x, y)

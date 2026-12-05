@@ -14,7 +14,14 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from ontolith.core import Assertion
-from ontolith.govern.conflict import Activate, Contradict, Supersede, _windows_overlap, route
+from ontolith.govern.conflict import (
+    Activate,
+    Contradict,
+    Supersede,
+    _starts_after,
+    _windows_overlap,
+    route,
+)
 
 T0 = datetime(2025, 1, 1, tzinfo=UTC)
 AUTHOR = "alice@example.com"
@@ -171,20 +178,50 @@ def test_time_varying_supersedes_iff_overlap_and_value_differs(
 ) -> None:
     """SPEC §10.2: time_varying only supersedes assertions whose window overlaps
     the incoming one AND whose value differs. Non-overlapping or same-value
-    assertions are left untouched (coexistence).
+    assertions are left untouched (coexistence). ADR-0057: of those, only
+    the ones starting no later than incoming are superseded; later-starting
+    ones instead bound the incoming window at their earliest valid_from.
     """
     existing, incoming = data
     result = route(incoming, existing, "time_varying")
 
-    expected_targets = {
-        e.id for e in existing if _windows_overlap(e, incoming) and e.value != incoming.value
-    }
+    conflicting = [
+        e for e in existing if _windows_overlap(e, incoming) and e.value != incoming.value
+    ]
+    expected_targets = {e.id for e in conflicting if not _starts_after(e, incoming)}
+    later_starts = [e.valid_from for e in conflicting if _starts_after(e, incoming)]
+    expected_close = min(d for d in later_starts if d is not None) if later_starts else None
 
-    if not expected_targets:
+    if not conflicting:
         assert result == Activate()
     else:
         assert isinstance(result, Supersede)
         assert set(result.targets) == expected_targets
+        assert result.close_incoming_at == expected_close
+
+
+@given(data=existing_and_incoming())
+@settings(max_examples=200)
+def test_time_varying_never_closes_a_window_before_it_starts(
+    data: tuple[list[Assertion], Assertion],
+) -> None:
+    """#206 / ADR-0057: no supersession target starts after the incoming
+    assertion (its valid_to would land before its valid_from), and a closed
+    incoming window always ends strictly after it starts.
+    """
+    existing, incoming = data
+    result = route(incoming, existing, "time_varying")
+    if not isinstance(result, Supersede):
+        return
+    by_id = {e.id: e for e in existing}
+    for target_id in result.targets:
+        target = by_id[target_id]
+        if target.valid_from is not None and incoming.valid_from is not None:
+            assert target.valid_from <= incoming.valid_from
+        else:
+            assert target.valid_from is None
+    if result.close_incoming_at is not None and incoming.valid_from is not None:
+        assert result.close_incoming_at > incoming.valid_from
 
 
 # ===========================================================================
