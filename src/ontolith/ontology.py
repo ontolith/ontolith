@@ -2808,6 +2808,18 @@ class Ontology:
                 predicate=assertion.predicate,
                 status="active",
             )
+            cardinality = self._resolve_cardinality(assertion.predicate)
+            # ADR-0057: superseded history bounds or is trimmed by a
+            # backdated write; only single-value time_varying routing reads it.
+            superseded = (
+                self.backend.assertions(
+                    subject=assertion.subject,
+                    predicate=assertion.predicate,
+                    status="superseded",
+                )
+                if temporality == "time_varying" and cardinality == "single"
+                else None
+            )
             try:
                 result = route(
                     incoming=assertion,
@@ -2816,13 +2828,24 @@ class Ontology:
                     existing_contradiction_id=(
                         open_contradiction.id if open_contradiction else None
                     ),
-                    cardinality=self._resolve_cardinality(assertion.predicate),
+                    cardinality=cardinality,
                     supersedes_hint=supersedes,
+                    superseded=superseded,
                 )
             except ValueError as exc:
                 raise ValidationError(str(exc)) from exc
 
         if isinstance(result, Supersede):
+            # A backdated write (ADR-0057) has its own window closed where a
+            # later-starting value begins. Re-check for a repeat against the
+            # closed window: a retry of the same backdated write arrives
+            # open-ended but was persisted closed (ADR-0054).
+            if result.close_incoming_at is not None:
+                assertion = assertion.model_copy(update={"valid_to": result.close_incoming_at})
+                if supersedes is None:
+                    identical = self._find_identical_assertion(assertion)
+                    if identical is not None:
+                        return identical
             # Close prior window at the incoming assertion's valid_from (SPEC §10.2).
             # valid_from is guaranteed non-None after Assertion validation.
             close_at = (assertion.valid_from or assertion.asserted_at).isoformat()
