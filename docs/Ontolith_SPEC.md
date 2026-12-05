@@ -354,6 +354,14 @@ def supersede(existing, A):
 ```
 Multiple values **MAY** coexist if their validity windows do not overlap (e.g. employment history). No review is triggered — change over time is expected.
 
+> **Clarification, recorded in ADR-0057.** For `cardinality="single"`, only overlapping assertions with
+> `e.valid_from <= A.valid_from` are superseded. An overlapping, differing assertion that starts after `A`
+> (a backdated write) is left active, and `A.valid_to` is set to the earliest such `valid_from` before `A`
+> is activated, so no window is closed before it starts. Already-superseded assertions follow the same
+> rule: one whose window `A` starts inside has its `valid_to` pulled back to `A.valid_from`, and one that
+> starts after `A` bounds `A`'s window. For `cardinality="many"`, a `supersedes` hint naming an assertion
+> that starts after `A` is refused.
+
 ### 10.3 Contradiction (`static`)
 ```
 def contradict(members):
