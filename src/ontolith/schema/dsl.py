@@ -21,7 +21,16 @@ from __future__ import annotations
 import types
 import typing
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, get_args, get_origin, get_type_hints
+from typing import (
+    Annotated,
+    Any,
+    Generic,
+    Literal,
+    TypeVar,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 from ontolith.core.errors import SchemaError
 from ontolith.schema.ir import ConceptDef, PropertyDef, RelationDef, SchemaIR
@@ -137,13 +146,26 @@ def Property(
     )
 
 
-class _RefAlias:
+_Target = TypeVar("_Target")
+
+
+class _RefAlias(Generic[_Target]):
     """Implements Ref["TargetConcept"] via __class_getitem__.
 
-    Captures the target concept name as a plain string rather than resolving it
-    as a real forward reference — this is what lets mutually-referencing concepts
+    At runtime, captures the target concept name as a plain string rather than
+    resolving it as a real forward reference — this is what lets mutually-referencing concepts
     (Person.employer -> Organization, Organization.employees -> Person) compile
     without needing either class to exist yet when the other's body is evaluated.
+
+    Generic only for type checkers (#189): they read `Ref["Organization"]` as a
+    forward reference to the `Organization` concept, so the target must be
+    defined or imported in the module, and a misspelled target is reported.
+    At runtime the `__class_getitem__` below overrides `Generic`'s and only
+    needs the name. Type checkers do not check the quoting, so `Ref[X]` passes
+    them and still fails at import. The quotes are required: the class body's
+    annotations are evaluated when the concept class is created, so an
+    unquoted forward reference raises NameError (ruff's UP037 must stay off
+    in schema modules that use `from __future__ import annotations`).
     """
 
     def __class_getitem__(cls, target_concept: str) -> Any:
