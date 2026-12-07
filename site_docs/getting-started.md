@@ -79,6 +79,16 @@ schema = compile_schema("default", 1, Person)
 kb.apply_schema(schema, author=alice.id)
 ```
 
+A relation names its target concept in quotes, `Ref["Person"]`, so concepts
+can refer to each other in any order. Type checkers read it as a reference to
+the `Person` class, so the schema passes `mypy --strict` and a misspelled
+target is reported. The target must be defined in the same module or imported;
+for concepts in two modules that refer to each other, import under
+`if TYPE_CHECKING:` to avoid an import cycle. Type checkers don't check the
+quotes themselves, and an unquoted `Ref[Person]` fails at import, so keep them
+even under `from __future__ import annotations`. If you use ruff, turn off rule
+`UP037` for schema modules, since it would remove them.
+
 ## Create entities and make assertions
 
 ```python

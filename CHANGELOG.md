@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`Ref["Concept"]` failed `mypy --strict` (#189).** Type checkers reported `"_RefAlias" expects no
+  type arguments` on every relation in the class DSL, so a strictly typed schema module needed
+  `# mypy: disable-error-code="type-arg"`. `Ref` is now generic for type checkers, which read
+  `Ref["Organization"]` as a reference to the `Organization` concept. That means the target must be
+  defined or imported in the module, and a misspelled target is now reported. Runtime behavior is
+  unchanged, and the quotes are still required: type checkers do not check them, and an unquoted
+  `Ref[Org]` still fails at import. Remove any `# type: ignore[type-arg]` added for `Ref`, since
+  `mypy --strict` now reports it as unused. ADR-0012 has an update.
 - **A backdated write on a `time_varying` property replaced the current value (#206, KI-118).**
   Recording an older value after a newer one superseded the newer assertion and closed it with a
   `valid_to` earlier than its own `valid_from`. Now the newer value stays current and the older one
