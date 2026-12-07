@@ -171,4 +171,4 @@ class TestCompileSchemaEntrypoint:
 
     def test_ref_with_non_string_target_raises_schema_error(self) -> None:
         with pytest.raises(SchemaError, match="target must be a string"):
-            Ref[Text]  # type: ignore[index]
+            Ref[Text]

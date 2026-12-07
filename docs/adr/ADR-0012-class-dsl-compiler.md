@@ -67,6 +67,18 @@ SPEC §6.2's example only shows `Relation(...)` used as a field spec; properties
 
 **Implicit global `Concept` registry (e.g., `__init_subclass__` appending to a module-level list):** Rejected — import-order-dependent, hidden state, and inconsistent with the project's explicit-injection determinism philosophy.
 
+## Update (2026-12-07, #189): `Ref` is generic for type checkers
+
+The "captures a string, not a real generic" decision above still holds at runtime, but not for type checkers. With a non-generic `_RefAlias`, `mypy --strict` rejected every `Ref["X"]` with `"_RefAlias" expects no type arguments`, so strictly typed schema modules had to suppress `type-arg` errors.
+
+`_RefAlias` now subclasses `Generic[_Target]`. Its own `__class_getitem__` overrides `Generic`'s, so at runtime `Ref["X"]` still returns `Annotated[str, _RefMarker("X")]` and needs only the name. Type checkers instead read `Ref["X"]` as a forward reference to the class `X`:
+
+- The target must be defined in the module or imported, for example under `if TYPE_CHECKING:` when concepts in two modules refer to each other.
+- A misspelled target is reported by the type checker.
+- Type checkers do not check the quoting. `Ref[X]`, unquoted, type-checks but fails at import: with a `SchemaError` when `X` is already defined, or a `NameError` for a forward reference. The quotes stay required. In modules using `from __future__ import annotations`, ruff's UP037 rule would remove them and must be turned off.
+
+A type-checker-only `class Ref(Generic[...])` under `if TYPE_CHECKING:` was tried first and dropped: `griffe check` reports the change of the public `Ref` from an attribute to a class as breaking. Keeping `Ref = _RefAlias` leaves the public surface unchanged.
+
 ## References
 
 - SPEC §6.1: One IR, two front-ends
