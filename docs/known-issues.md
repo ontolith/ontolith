@@ -2493,6 +2493,22 @@ Each of the three tables has a second `BEFORE INSERT` guard, `trg_<table>_no_rep
 
 ---
 
+## KI-118 — A backdated `time_varying` write superseded a newer value ✓ RESOLVED (Backlog)
+
+**Severity:** Correctness — conflict routing produced an inverted validity window
+**Milestone target:** Backlog — resolved without a milestone change
+**SPEC reference:** SPEC §10.2; ADR-0057; issue #206
+
+### Description
+
+On a `cardinality="single"` `time_varying` property, `_route_time_varying` superseded every overlapping, differing active assertion regardless of where it started. Writing an older value after a newer one therefore made the older value current and closed the newer assertion at the older `valid_from`, leaving `valid_to < valid_from`. A `cardinality="many"` `supersedes` hint naming a later-starting assertion had the same effect on that one assertion.
+
+### Fix
+
+Per ADR-0057, only overlapping differing assertions starting at or before the incoming one are superseded. A later-starting one stays active and the incoming window closes at the earliest such `valid_from` (`Supersede.close_incoming_at`). Already-superseded assertions on the same `(subject, predicate)` take part in the same rule (`route(superseded=...)`), so a write filling a gap in history pulls the predecessor it lands in back to its own `valid_from`. `_apply_with_conflict_routing` re-runs the ADR-0054 repeat check against the closed window, so a retried backdated write is absorbed. A `"many"` hint naming a later-starting assertion raises `ValidationError`. Vectors in `conformance/test_conflict.py::TestBackdatedTimeVaryingWrite`, an end-to-end write-sequence property in `conformance/test_conflict.py`, and routing properties in `conformance/test_conflict_routing_properties.py`. ADR-0057 lists what stays out of scope: an explicit window's part after a closed later assertion is dropped, and retracting the assertion that cut a window does not re-open it. Rows written with an inverted window by earlier releases are not repaired.
+
+---
+
 ## Format
 
 Each entry follows this structure:

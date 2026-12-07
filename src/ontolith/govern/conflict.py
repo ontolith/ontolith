@@ -10,6 +10,7 @@ This module is PURE: no I/O, no imports from store, deterministic.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -33,10 +34,17 @@ class Supersede:
     """Close the validity window on each existing assertion and activate incoming.
 
     targets: assertion IDs whose valid_to must be set to incoming.valid_from
-             (or asserted_at when valid_from is None).
+             (or asserted_at when valid_from is None). May be empty when
+             close_incoming_at is set and no earlier assertion overlaps.
+    close_incoming_at: when set, the incoming assertion's own valid_to must
+             be set to this instant before it is persisted. Set for a
+             backdated write: an overlapping, differing assertion starts
+             after the incoming one, so the incoming window ends where that
+             assertion begins instead of superseding it (ADR-0057).
     """
 
     targets: list[str] = field(default_factory=list)
+    close_incoming_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,7 @@ def route(
     existing_contradiction_id: str | None = None,
     cardinality: Literal["single", "many"] = "single",
     supersedes_hint: str | None = None,
+    superseded: list[Assertion] | None = None,
 ) -> ConflictResult:
     """Determine how to handle incoming vs existing assertions (SPEC §10).
 
@@ -101,10 +110,22 @@ def route(
             else happens to overlap, including when `existing` is empty
             outright (e.g. a caller retrying a stale hint after its
             target left the active set some other way).
+        superseded: Already-superseded assertions on the same (subject,
+            predicate). Only consulted for cardinality="single"
+            time_varying properties (ADR-0057), where they take part in
+            the same rule as `existing`: one starting no later than
+            incoming whose window it overlaps with a differing value is a
+            target (its valid_to is pulled back to incoming's valid_from),
+            and one starting after incoming bounds incoming's window.
+            Without it, a write filling a gap in recorded history could
+            overlap the superseded predecessor it falls inside.
 
     Returns:
         Activate  — no conflict; caller persists incoming as-is.
-        Supersede — caller closes validity windows then activates incoming.
+        Supersede — caller closes validity windows on `targets` (active or
+            already superseded), sets incoming's valid_to to
+            `close_incoming_at` when that is set, then activates incoming.
+            `targets` may be empty; callers must not assume `targets[0]`.
         Contradict — caller flags all members and persists/extends contradiction.
 
     Raises:
@@ -118,7 +139,7 @@ def route(
             whether any other existing assertion would otherwise route.
     """
     if temporality == "time_varying":
-        return _route_time_varying(incoming, existing, cardinality, supersedes_hint)
+        return _route_time_varying(incoming, existing, cardinality, supersedes_hint, superseded)
     else:
         return _route_static(incoming, existing, existing_contradiction_id, cardinality)
 
@@ -128,11 +149,21 @@ def _route_time_varying(
     existing: list[Assertion],
     cardinality: Literal["single", "many"] = "single",
     supersedes_hint: str | None = None,
+    superseded: list[Assertion] | None = None,
 ) -> ConflictResult:
     """Temporal supersession (SPEC §10.2), cardinality-aware for "many" (ADR-0050).
 
     Values MAY coexist if validity windows don't overlap; supersede only when
     an existing window overlaps with the incoming one.
+
+    For cardinality="single", only overlapping assertions that start no
+    later than the incoming one are superseded. One that starts after it
+    (a backdated write recorded out of order) is left active, and the
+    incoming window is closed at the earliest such valid_from instead, so
+    the newer value stays current and no window ends before it starts
+    (ADR-0057). Already-superseded assertions follow the same rule, so a
+    write filling a gap in history trims the predecessor it falls inside. For cardinality="many", a supersedes_hint naming a
+    later-starting assertion is refused with ValueError for the same reason.
 
     For cardinality="many", an overlapping differing value no longer
     supersedes automatically — window overlap and a differing value can't
@@ -158,18 +189,41 @@ def _route_time_varying(
     if cardinality == "many":
         if supersedes_hint is None:
             return Activate()
-        if not any(e.id == supersedes_hint for e in overlapping):
+        target = next((e for e in overlapping if e.id == supersedes_hint), None)
+        if target is None:
             raise ValueError(
                 f"supersedes={supersedes_hint!r} does not name an existing, active "
                 "assertion on this (subject, predicate) whose validity window "
                 "overlaps the incoming one with a different value — nothing to "
                 "supersede"
             )
+        if _starts_after(target, incoming):
+            raise ValueError(
+                f"supersedes={supersedes_hint!r} starts after the incoming "
+                "assertion's valid_from — superseding it would close its window "
+                "before it begins (ADR-0057)"
+            )
         return Supersede(targets=[supersedes_hint])
 
-    if not overlapping:
+    # ADR-0057: an incoming assertion supersedes only what starts no later
+    # than it does. A later-starting overlapping value is left in place and
+    # bounds the incoming window instead (a backdated write, #206).
+    # Already-superseded rows take part too, so filling a gap in history
+    # trims the predecessor it falls inside. Active targets come first so
+    # `supersedes` links to a current predecessor when there is one.
+    overlapping += [
+        e for e in superseded or [] if _windows_overlap(e, incoming) and e.value != incoming.value
+    ]
+    earlier = [e for e in overlapping if not _starts_after(e, incoming)]
+    # _starts_after() is only True for an assertion with a valid_from.
+    later_starts = [
+        e.valid_from for e in overlapping if e.valid_from and _starts_after(e, incoming)
+    ]
+    close_incoming_at = min(later_starts) if later_starts else None
+
+    if not earlier and close_incoming_at is None:
         return Activate()
-    return Supersede(targets=[e.id for e in overlapping])
+    return Supersede(targets=[e.id for e in earlier], close_incoming_at=close_incoming_at)
 
 
 def _route_static(
@@ -207,6 +261,19 @@ def _route_static(
         member_ids=member_ids,
         existing_contradiction_id=existing_contradiction_id,
     )
+
+
+def _starts_after(e: Assertion, incoming: Assertion) -> bool:
+    """Return True if `e`'s validity window starts strictly after `incoming`'s.
+
+    A None valid_from means "always started", so it never starts after
+    anything, and anything with a valid_from starts after a None one.
+    """
+    if e.valid_from is None:
+        return False
+    if incoming.valid_from is None:
+        return True
+    return e.valid_from > incoming.valid_from
 
 
 def _windows_overlap(a: Assertion, b: Assertion) -> bool:
