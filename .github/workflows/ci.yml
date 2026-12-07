@@ -48,7 +48,8 @@ jobs:
         run: uv run ruff check
 
       - name: Type check
-        run: uv run mypy --strict src conformance/conftest.py
+        # tests/typing and the quickstart guard the class DSL's own typing (#189).
+        run: uv run mypy --strict src conformance/conftest.py tests/typing examples/quickstart.py
 
       - name: Dependency rule check
         run: uv run lint-imports
