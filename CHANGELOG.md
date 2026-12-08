@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   additions are optional; existing calls and responses are unchanged apart from the new field.
 
 ### Fixed
+- **Text with nothing to embed scored 0.5 against every entity (#217, KI-120).** A semantic query
+  whose text has no signal for the embedder (for the default `HashingEmbedder`, text with no word
+  characters, such as `""` or `"!!!"`) now raises `ValidationError` (REST and GraphQL report a
+  validation error, the CLI exits 1) instead of returning arbitrary matches. `reindex()` skips an
+  entity whose text embeds to nothing and leaves it out of its count, as it already did for entities
+  with no Text content.
 - **Retracting a future-dated assertion left `valid_to` before `valid_from` (KI-119).** Retraction
   closed every open window at the retraction time, including one that had not started yet. It now
   closes such a window at its own `valid_from`, so the assertion reads as never valid. This applies
