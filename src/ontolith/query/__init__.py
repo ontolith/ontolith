@@ -4,6 +4,6 @@ This module provides a fluent query interface for retrieving entities
 and traversing the knowledge graph.
 """
 
-from ontolith.query.builder import QueryBuilder
+from ontolith.query.builder import QueryBuilder, ScoredEntity
 
-__all__ = ["QueryBuilder"]
+__all__ = ["QueryBuilder", "ScoredEntity"]

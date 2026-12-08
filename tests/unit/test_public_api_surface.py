@@ -166,7 +166,7 @@ _EXPECTED: dict[str, frozenset[str]] = {
             "MAX_BATCH_OPERATIONS",
         }
     ),
-    "ontolith.query": frozenset({"QueryBuilder"}),
+    "ontolith.query": frozenset({"QueryBuilder", "ScoredEntity"}),
     "ontolith.schema": frozenset(
         {
             "SchemaIR",
