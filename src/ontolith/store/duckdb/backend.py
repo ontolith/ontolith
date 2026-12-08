@@ -50,7 +50,7 @@ notes at each divergence point:
 
 import json
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
@@ -506,6 +506,17 @@ class DuckDBBackend:
             CREATE TABLE IF NOT EXISTS vector_scope (
                 scope TEXT PRIMARY KEY,
                 dim INTEGER NOT NULL
+            )
+        """)
+
+        # What each vector was embedded from (ADR-0060), so reindex() can
+        # skip unchanged entities. A new table, so no format_version bump.
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS vector_fingerprint (
+                scope TEXT NOT NULL,
+                id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                PRIMARY KEY (scope, id)
             )
         """)
 
@@ -1796,12 +1807,71 @@ class DuckDBBackend:
         self._validate_scope(scope)
         self._ensure_vector_table(scope, len(vec))
         try:
+            # Clear the fingerprint first (ADR-0060): if the vector write
+            # then fails, the id is left with no fingerprint and is simply
+            # re-embedded by the next reindex().
+            self.conn.execute(
+                "DELETE FROM vector_fingerprint WHERE scope = ? AND id = ?", [scope, id]
+            )
             # vector_{scope} is built from `scope`, already validated above
             # against the closed VECTOR_SCOPES set — not caller-controlled
             # free text.
             self.conn.execute(f"INSERT OR REPLACE INTO vector_{scope} VALUES (?, ?)", [id, vec])
         except duckdb.Error as e:
             raise StorageError(f"Failed to upsert vector (scope={scope}, id={id}): {e}") from e
+
+    @_synchronized
+    def vector_upsert_fingerprinted(
+        self, scope: str, id: str, vec: list[float], fingerprint: str
+    ) -> None:
+        """Insert or replace the vector for (scope, id) and record its fingerprint (ADR-0060).
+
+        The vector is written before the fingerprint, so a failure part-way
+        leaves the id with no fingerprint, never a fingerprint for a vector
+        that was not written.
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            id: Entity or assertion ID the vector represents.
+            vec: Embedding vector.
+            fingerprint: Opaque string identifying what `vec` was embedded from.
+
+        Raises:
+            ValidationError: As `vector_upsert`.
+            StorageError: If persistence fails.
+        """
+        self.vector_upsert(scope, id, vec)
+        try:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO vector_fingerprint (scope, id, fingerprint)"
+                " VALUES (?, ?, ?)",
+                [scope, id, fingerprint],
+            )
+        except duckdb.Error as e:
+            raise StorageError(
+                f"Failed to record vector fingerprint (scope={scope}, id={id}): {e}"
+            ) from e
+
+    @_synchronized
+    def vector_fingerprints(self, scope: str, ids: Sequence[str]) -> dict[str, str]:
+        """Return the stored fingerprint of each id that has one (ADR-0060).
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            ids: Ids to look up; duplicates are allowed.
+
+        Returns:
+            Fingerprints keyed by id; ids without one are absent.
+        """
+        self._validate_scope(scope)
+        if not ids:
+            return {}
+        rows = self.conn.execute(
+            "SELECT id, fingerprint FROM vector_fingerprint"
+            " WHERE scope = ? AND id IN (SELECT unnest(?))",
+            [scope, list(ids)],
+        ).fetchall()
+        return {row[0]: row[1] for row in rows}
 
     @_synchronized
     def vector_search(self, scope: str, vec: list[float], k: int) -> list[tuple[str, float]]:
