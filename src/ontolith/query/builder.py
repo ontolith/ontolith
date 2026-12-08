@@ -12,7 +12,7 @@ from typing import Any
 
 from ontolith.core import Embedder, Entity
 from ontolith.core.errors import ValidationError
-from ontolith.store.base import StorageBackend
+from ontolith.store.base import BulkEntityBackend, StorageBackend
 
 # Ranking algorithm (ADR-0020 amendment): vector-search-first, symbolic-intersect.
 # .semantic() overfetches 10x the caller's .limit() (or 10x this default if no
@@ -516,7 +516,9 @@ class QueryBuilder:
         the global vector ranking is missed (see the module-level comment).
 
         Raises:
-            ValidationError: No Embedder was configured on this QueryBuilder.
+            ValidationError: No Embedder was configured on this QueryBuilder,
+                or the query text has nothing to embed (its embedding is the
+                zero vector, e.g. "" or punctuation only).
 
         Note (KI-058, found exposing `.as_of()` through MCP for the first
         time — no prior interface combined the two): this only closes the
@@ -545,6 +547,14 @@ class QueryBuilder:
         assert self._semantic_text is not None
 
         query_vec = self._embedder.embed([self._semantic_text])[0]
+        if not any(query_vec):
+            # The Embedder contract maps text with no signal ("", "!!!") to
+            # the zero vector, which sits at the same distance from every
+            # unit vector: any ranking or score against it is meaningless
+            # (#217).
+            raise ValidationError(
+                f"semantic() query text has nothing to embed: {self._semantic_text!r}"
+            )
         if self._limit is None and self._min_similarity is not None:
             # ADR-0058: the threshold bounds the result, so the default
             # 200-candidate window would silently cut it short.
@@ -581,9 +591,19 @@ class QueryBuilder:
         # (already-bounded) candidate count (KI-058 review, round 2: an
         # earlier version here did do a full entities(as_of_time=...) scan
         # and measured a 25x regression at 20k entities).
+        # ADR-0059: one round trip for every candidate when the backend can,
+        # instead of one get_entity() per id.
+        if isinstance(self._backend, BulkEntityBackend):
+            found = self._backend.get_entities(ranked_ids)
+        else:
+            found = {}
+            for entity_id in ranked_ids:
+                single = self._backend.get_entity(entity_id)
+                if single is not None:
+                    found[entity_id] = single
         entities = []
         for entity_id in ranked_ids:
-            entity = self._backend.get_entity(entity_id)
+            entity = found.get(entity_id)
             if (
                 entity is not None
                 and entity.namespace == self._namespace

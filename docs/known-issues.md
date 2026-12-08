@@ -2525,6 +2525,22 @@ An open window that has not started yet now closes at its own `valid_from`, givi
 
 ---
 
+## KI-120 — Text with nothing to embed scored 0.5 against everything ✓ RESOLVED (Backlog)
+
+**Severity:** Correctness — meaningless semantic results and scores
+**Milestone target:** Backlog — resolved without a milestone change
+**SPEC reference:** SPEC §11.3; ADR-0058; issue #217
+
+### Description
+
+The `Embedder` contract maps text with no extractable signal to the zero vector rather than raising; for the default `HashingEmbedder` that is any text with no word characters, such as `""` or `"!!!"`. The zero vector is at L2 distance 1 from every unit vector, so a semantic query with such text ranked arbitrarily and, since ADR-0058, reported a similarity of 0.5 for every entity; `min_similarity=0.4` then matched up to 1,000 of them. `reindex()` also stored a zero vector for an entity whose Text content had nothing to embed, which then sat at 0.5 to every query.
+
+### Fix
+
+`.semantic()` raises `ValidationError` when the query text embeds to the zero vector, on every interface. `reindex()` skips an entity whose text embeds to the zero vector, as it already skipped entities with no Text content, and no longer counts it. The check is on the vector, so it applies to any `Embedder`; the `Embedder` protocol is unchanged. Vectors in `conformance/test_zero_vector_embeddings.py`. Out of scope, unchanged: an entity indexed earlier keeps its old vector if its text later loses all content, as with an entity whose Text assertions are all retracted.
+
+---
+
 ## Format
 
 Each entry follows this structure:

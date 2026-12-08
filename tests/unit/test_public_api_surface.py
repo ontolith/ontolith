@@ -120,6 +120,7 @@ _EXPECTED: dict[str, frozenset[str]] = {
     "ontolith.store": frozenset(
         {
             "StorageBackend",
+            "BulkEntityBackend",
             "FingerprintedVectorBackend",
             "RedactionBackend",
             "RedactionPlan",

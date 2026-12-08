@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   storage capability, `ontolith.store.FingerprintedVectorBackend`, and a new `vector_fingerprint`
   table on SQLite and DuckDB (created automatically; no migration). Erasure removes an entity's
   fingerprint along with its vector.
+- **Bulk entity lookup for semantic queries (#216, ADR-0059).** A new optional storage capability,
+  `ontolith.store.BulkEntityBackend`, fetches many entities in one call with `get_entities(ids)`.
+  The SQLite and DuckDB backends implement it, and `.semantic()` queries use it instead of one
+  lookup per candidate. A threshold query over 1,000 candidates at 3,000 entities drops from about
+  320 ms to about 140 ms p95 on DuckDB, and from about 21 ms to 16 ms on SQLite. Third-party
+  backends without `get_entities` keep working through the previous per-id path.
 - **Similarity scores and a threshold for semantic queries (#196, ADR-0058).**
   `QueryBuilder.scored()` returns each match of a `.semantic()` query as a `ScoredEntity`
   (`entity`, `similarity`, `distance`), in the same order as `.all()`. `similarity` is cosine
@@ -27,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   additions are optional; existing calls and responses are unchanged apart from the new field.
 
 ### Fixed
+- **Text with nothing to embed scored 0.5 against every entity (#217, KI-120).** A semantic query
+  whose text has no signal for the embedder (for the default `HashingEmbedder`, text with no word
+  characters, such as `""` or `"!!!"`) now raises `ValidationError` (REST and GraphQL report a
+  validation error, the CLI exits 1) instead of returning arbitrary matches. `reindex()` skips an
+  entity whose text embeds to nothing and leaves it out of its count, as it already did for entities
+  with no Text content.
 - **Retracting a future-dated assertion left `valid_to` before `valid_from` (KI-119).** Retraction
   closed every open window at the retraction time, including one that had not started yet. It now
   closes such a window at its own `valid_from`, so the assertion reads as never valid. This applies

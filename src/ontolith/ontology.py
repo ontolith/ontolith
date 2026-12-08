@@ -1706,7 +1706,10 @@ class Ontology:
         (sorted by predicate then asserted_at) into one string and embeds
         it. Entities with no Text-typed active assertions are skipped, not
         zero-vector-upserted — a zero vector would spuriously rank as
-        "close" to other empty entities in `.semantic()` results.
+        "close" to other empty entities in `.semantic()` results. For the
+        same reason, an entity whose text embeds to the zero vector (text
+        with nothing to embed, such as punctuation only) is skipped too
+        (#217).
 
         Args:
             concept: If set, only re-index entities of this concept.
@@ -1735,9 +1738,13 @@ class Ontology:
             if not texts:
                 return 0
             vectors = self.embedder.embed(texts)
+            embedded = 0
             for entity, vector in zip(indexed_entities, vectors, strict=True):
+                if not any(vector):
+                    continue
                 backend.vector_upsert("entity", entity.id, vector)
-            return len(indexed_entities)
+                embedded += 1
+            return embedded
 
         fingerprints = [_vector_fingerprint(self.embedder, text) for text in texts]
         stored = (
@@ -1751,9 +1758,13 @@ class Ontology:
         if not todo:
             return 0
         vectors = self.embedder.embed([text for _, text, _ in todo])
+        embedded = 0
         for (entity, _, fp), vector in zip(todo, vectors, strict=True):
+            if not any(vector):
+                continue
             backend.vector_upsert_fingerprinted("entity", entity.id, vector, fp)
-        return len(todo)
+            embedded += 1
+        return embedded
 
     def _entity_text(self, entity: Entity) -> str | None:
         """Concatenate an entity's Text-typed active assertion values.

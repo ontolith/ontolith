@@ -1613,6 +1613,38 @@ class SQLiteBackend:
         )
 
     @_synchronized
+    def get_entities(self, entity_ids: Sequence[str]) -> dict[str, Entity]:
+        """Retrieve every entity in `entity_ids` that exists, in one query (ADR-0059).
+
+        The ids travel as one JSON array through `json_each`, so the
+        bound-variable limit doesn't apply however many are passed.
+
+        Args:
+            entity_ids: Entity ids to fetch; duplicates are allowed.
+
+        Returns:
+            Entities keyed by id; missing ids are absent.
+        """
+        if not entity_ids:
+            return {}
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "SELECT * FROM entity WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(entity_ids)),),
+        )
+        return {
+            row["id"]: Entity(
+                id=row["id"],
+                namespace=row["namespace"],
+                concept=row["concept"],
+                natural_key=row["natural_key"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+                created_by=row["created_by"],
+            )
+            for row in cursor.fetchall()
+        }
+
+    @_synchronized
     def get_entity_by_natural_key(
         self, namespace: str, concept: str, natural_key: str
     ) -> Entity | None:

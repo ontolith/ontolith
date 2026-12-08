@@ -1022,6 +1022,34 @@ class DuckDBBackend:
         )
 
     @_synchronized
+    def get_entities(self, entity_ids: Sequence[str]) -> dict[str, Entity]:
+        """Retrieve every entity in `entity_ids` that exists, in one query (ADR-0059).
+
+        Args:
+            entity_ids: Entity ids to fetch; duplicates are allowed.
+
+        Returns:
+            Entities keyed by id; missing ids are absent.
+        """
+        if not entity_ids:
+            return {}
+        cursor = self.conn.execute(
+            "SELECT * FROM entity WHERE id IN (SELECT unnest(?))", [list(entity_ids)]
+        )
+        entities = {}
+        for row in cursor.fetchall():
+            d = self._row_to_dict(cursor, row)
+            entities[d["id"]] = Entity(
+                id=d["id"],
+                namespace=d["namespace"],
+                concept=d["concept"],
+                natural_key=d["natural_key"],
+                created_at=datetime.fromisoformat(d["created_at"]),
+                created_by=d["created_by"],
+            )
+        return entities
+
+    @_synchronized
     def get_entity_by_natural_key(
         self, namespace: str, concept: str, natural_key: str
     ) -> Entity | None:

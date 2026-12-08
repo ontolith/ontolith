@@ -1,7 +1,7 @@
 # ontolith.store
 
-The `StorageBackend` port, its optional capabilities (`FingerprintedVectorBackend`,
-`RedactionBackend`), plus the two shipped adapters.
+The `StorageBackend` port, its optional capabilities (`BulkEntityBackend`,
+`FingerprintedVectorBackend`, `RedactionBackend`), plus the two shipped adapters.
 
 ::: ontolith.store
     options:

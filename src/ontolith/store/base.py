@@ -925,6 +925,30 @@ class StorageBackend(Protocol):
 
 
 @runtime_checkable
+class BulkEntityBackend(Protocol):
+    """Optional storage capability: fetch many entities in one call (ADR-0059).
+
+    Not part of `StorageBackend`, so a backend written against an earlier
+    release keeps working: callers check `isinstance(backend,
+    BulkEntityBackend)` and fall back to one `get_entity()` per id.
+    """
+
+    def get_entities(self, entity_ids: Sequence[str]) -> dict[str, Entity]:
+        """Retrieve every entity in `entity_ids` that exists.
+
+        Args:
+            entity_ids: Entity ids to fetch, in any order; duplicates are
+                allowed. Implementations must accept at least 1,000 ids
+                in one call.
+
+        Returns:
+            Entities keyed by id. An id with no entity is absent, never an
+            error. Ordering is the caller's job.
+        """
+        ...
+
+
+@runtime_checkable
 class FingerprintedVectorBackend(Protocol):
     """Optional storage capability: remember what each vector was embedded from (ADR-0060).
 
@@ -977,4 +1001,10 @@ class FingerprintedVectorBackend(Protocol):
         ...
 
 
-__all__ = ["StorageBackend", "FingerprintedVectorBackend", "VECTOR_SCOPES", "DEFAULT_NAMESPACE"]
+__all__ = [
+    "StorageBackend",
+    "BulkEntityBackend",
+    "FingerprintedVectorBackend",
+    "VECTOR_SCOPES",
+    "DEFAULT_NAMESPACE",
+]

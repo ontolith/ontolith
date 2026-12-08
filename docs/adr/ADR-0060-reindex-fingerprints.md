@@ -47,6 +47,7 @@ Skipping needs a record of what each stored vector was embedded from. The vector
 
 **Negative / follow-ups**
 - `reindex()` still reads every entity's assertions to build its text; only the embedding is skipped. That read is the remaining cost with a cheap embedder.
+- An entity whose text embeds to the zero vector gets no vector (KI-120), so it gets no fingerprint either and is passed to the embedder again on every call, though not counted. Recording a fingerprint without a vector would break the capability's contract; such entities are expected to be rare.
 - The fingerprint is an unsalted hash, so someone with the database file can test a guess of an entity's text against it. The vector and the text itself sit in the same file, so this exposes nothing new, and erasure removes it.
 - An older build opening a file written by this one ignores the table. If it then reindexes, its plain upserts don't clear fingerprints, and a newer build could skip an entity whose vector the older build replaced. The older build embeds the same text, so the vector stays correct unless the embedder differs between the two builds; `reindex(force=True)` repairs it.
 - An entity whose text is fully retracted keeps its old vector, as before; tracked as #220.

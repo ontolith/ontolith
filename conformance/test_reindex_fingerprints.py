@@ -256,3 +256,16 @@ def test_erased_fingerprint_bytes_are_not_in_the_database_file(make_kb: KbFactor
     kb.backend.close()
     for candidate in path.parent.glob(path.name + "*"):
         assert fingerprint.encode() not in candidate.read_bytes(), candidate.name
+
+
+def test_backend_without_the_capability_skips_zero_vectors(make_kb: KbFactory) -> None:
+    """KI-120 applies on the fallback path too: nothing to embed, nothing stored."""
+    embedder = CountingEmbedder()
+    kb = _kb(make_kb, embedder)
+    ada = _person(kb, "Ada Lovelace")
+    _person(kb, "!!!")
+    legacy = Ontology(_NoFingerprints(kb.backend), embedder=embedder)  # type: ignore[arg-type]
+
+    assert legacy.reindex() == 1
+    hits = legacy.query("Person").semantic("Ada Lovelace").all()
+    assert [h.id for h in hits] == [ada]
