@@ -1,6 +1,7 @@
 # ontolith.store
 
-The `StorageBackend` port, plus the two shipped adapters.
+The `StorageBackend` port, its optional capabilities (`BulkEntityBackend`,
+`RedactionBackend`), plus the two shipped adapters.
 
 ::: ontolith.store
     options:
