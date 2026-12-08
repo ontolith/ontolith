@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Retracting a future-dated assertion left `valid_to` before `valid_from` (KI-119).** Retraction
+  closed every open window at the retraction time, including one that had not started yet. It now
+  closes such a window at its own `valid_from`, so the assertion reads as never valid. This applies
+  to `retract()`, reviewed retractions, contradiction resolution and `erase_subject()`. A window
+  already under way still closes at the retraction time. Rows written by earlier releases are not
+  repaired.
 - **`Ref["Concept"]` failed `mypy --strict` (#189).** Type checkers reported `"_RefAlias" expects no
   type arguments` on every relation in the class DSL, so a strictly typed schema module needed
   `# mypy: disable-error-code="type-arg"`. `Ref` is now generic for type checkers, which read

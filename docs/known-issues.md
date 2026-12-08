@@ -2509,6 +2509,22 @@ Per ADR-0057, only overlapping differing assertions starting at or before the in
 
 ---
 
+## KI-119 — Retracting a future-dated assertion left `valid_to` before `valid_from` ✓ RESOLVED (Backlog)
+
+**Severity:** Correctness — an inverted validity window written by retraction
+**Milestone target:** Backlog — resolved without a milestone change
+**SPEC reference:** SPEC §5.3; bitemporal invariants (retraction only narrows validity); ADR-0057
+
+### Description
+
+Retraction closes an open window at the retraction time. An assertion whose `valid_from` was still in the future was therefore closed before it started, leaving `valid_to < valid_from`. Every retraction path did this: `retract()` when auto-accepted, a reviewed retraction on accept, the losers of `resolve_contradiction()`, and `erase_subject()`, whose SQLite statement set `valid_to = COALESCE(valid_to, now)`. Found while fixing KI-118, and listed as out of scope in ADR-0057.
+
+### Fix
+
+An open window that has not started yet now closes at its own `valid_from`, giving a zero-length window: the assertion was never valid. A window already under way still closes at the retraction time, and a closed window is still never widened. `_retraction_valid_to` compares datetimes. The SQLite erasure statement uses `julianday()`, so a `valid_from` stored with a different UTC offset is compared as an instant, not as text. Vectors in `conformance/test_retraction_window.py` cover all four paths and the offset case. Rows written with an inverted window by earlier releases are not repaired.
+
+---
+
 ## Format
 
 Each entry follows this structure:
