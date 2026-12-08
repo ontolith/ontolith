@@ -516,7 +516,9 @@ class QueryBuilder:
         the global vector ranking is missed (see the module-level comment).
 
         Raises:
-            ValidationError: No Embedder was configured on this QueryBuilder.
+            ValidationError: No Embedder was configured on this QueryBuilder,
+                or the query text has nothing to embed (its embedding is the
+                zero vector, e.g. "" or punctuation only).
 
         Note (KI-058, found exposing `.as_of()` through MCP for the first
         time — no prior interface combined the two): this only closes the
@@ -545,6 +547,14 @@ class QueryBuilder:
         assert self._semantic_text is not None
 
         query_vec = self._embedder.embed([self._semantic_text])[0]
+        if not any(query_vec):
+            # The Embedder contract maps text with no signal ("", "!!!") to
+            # the zero vector, which sits at the same distance from every
+            # unit vector: any ranking or score against it is meaningless
+            # (#217).
+            raise ValidationError(
+                f"semantic() query text has nothing to embed: {self._semantic_text!r}"
+            )
         if self._limit is None and self._min_similarity is not None:
             # ADR-0058: the threshold bounds the result, so the default
             # 200-candidate window would silently cut it short.
