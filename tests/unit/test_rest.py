@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -2599,3 +2600,49 @@ class TestListNamespacesRoute:
         body = response.json()
         acme = next(n for n in body if n["id"] == "acme-research")
         assert acme["metadata"] == {"team": "research"}
+
+
+class TestQuerySimilarity:
+    """ADR-0058: POST /query reports similarity and accepts min_similarity."""
+
+    def _two(self, tmp_path: Path) -> tuple[Ontology, str]:
+        kb = _kb(tmp_path)
+        match = kb.create_entity("Person", author=HUMAN)
+        kb.propose(match.id, "Person.name", "Ada Lovelace", "Text", HUMAN)
+        other = kb.create_entity("Person", author=HUMAN)
+        kb.propose(other.id, "Person.name", "Zebra Zephyr", "Text", HUMAN)
+        kb.reindex()
+        return kb, match.id
+
+    def _post(self, kb: Ontology, body: dict[str, object]) -> Any:
+        client, _ = _client(kb)
+        token, _ = kb.issue_token(HUMAN, author=ADMIN)
+        return client.post("/query", json=body, headers=_auth(token))
+
+    def test_semantic_results_carry_similarity(self, tmp_path: Path) -> None:
+        kb, match = self._two(tmp_path)
+        body = self._post(kb, {"concept": "Person", "semantic": "Ada Lovelace"}).json()
+        assert body["entities"][0]["id"] == match
+        assert body["entities"][0]["similarity"] == pytest.approx(1.0, abs=1e-5)
+        assert body["entities"][1]["similarity"] < body["entities"][0]["similarity"]
+
+    def test_non_semantic_results_have_null_similarity(self, tmp_path: Path) -> None:
+        kb, _ = self._two(tmp_path)
+        body = self._post(kb, {"concept": "Person"}).json()
+        assert [e["similarity"] for e in body["entities"]] == [None, None]
+
+    def test_min_similarity_filters(self, tmp_path: Path) -> None:
+        kb, match = self._two(tmp_path)
+        body = self._post(
+            kb, {"concept": "Person", "semantic": "Ada Lovelace", "min_similarity": 0.99}
+        ).json()
+        assert [e["id"] for e in body["entities"]] == [match]
+
+    def test_min_similarity_without_semantic_is_400(self, tmp_path: Path) -> None:
+        kb, _ = self._two(tmp_path)
+        assert self._post(kb, {"concept": "Person", "min_similarity": 0.5}).status_code == 400
+
+    def test_out_of_range_min_similarity_is_400(self, tmp_path: Path) -> None:
+        kb, _ = self._two(tmp_path)
+        response = self._post(kb, {"concept": "Person", "semantic": "Ada", "min_similarity": 2})
+        assert response.status_code == 400

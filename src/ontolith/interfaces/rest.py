@@ -46,6 +46,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from ontolith.core import Entity
 from ontolith.core.errors import (
     AuthError,
     CapabilityError,
@@ -200,6 +201,9 @@ class EntitySummaryOut(BaseModel):
     concept: str
     natural_key: str | None
     created_at: str
+    # ADR-0058: cosine similarity to the query text on a semantic query
+    # (higher is closer); null otherwise.
+    similarity: float | None = None
 
 
 class QueryIn(BaseModel):
@@ -220,6 +224,9 @@ class QueryIn(BaseModel):
     # 400 validation_error (ADR-0027, KI-030).
     filters: dict[str, str] | None = None
     semantic: str | None = None
+    # ADR-0058: keep only semantic matches at or above this cosine
+    # similarity, in [-1, 1]. Requires `semantic`.
+    min_similarity: float | None = None
     min_confidence: float | None = None
     trust_at_least: int | None = None
     limit: int | None = None
@@ -732,11 +739,13 @@ def create_rest_app(
         _principal: Principal = Depends(_resolve_principal),
     ) -> QueryOut:
         """Query entities of a concept, optionally filtered/ranked."""
+        if body.min_similarity is not None and body.semantic is None:
+            raise ValidationError("min_similarity requires semantic")
         builder = kb.query(body.concept)
         if body.filters:
             builder = builder.where(**body.filters)
         if body.semantic is not None:
-            builder = builder.semantic(body.semantic)
+            builder = builder.semantic(body.semantic, min_similarity=body.min_similarity)
         if body.min_confidence is not None:
             builder = builder.min_confidence(body.min_confidence)
         if body.trust_at_least is not None:
@@ -747,18 +756,23 @@ def create_rest_app(
             builder = builder.include_history()
         if body.limit is not None:
             builder = builder.limit(body.limit)
-        entities = builder.all()
+        results: list[tuple[Entity, float | None]] = (
+            [(s.entity, s.similarity) for s in builder.scored()]
+            if body.semantic is not None
+            else [(e, None) for e in builder.all()]
+        )
         return QueryOut(
             concept=body.concept,
-            count=len(entities),
+            count=len(results),
             entities=[
                 EntitySummaryOut(
                     id=e.id,
                     concept=e.concept,
                     natural_key=e.natural_key,
                     created_at=e.created_at.isoformat(),
+                    similarity=similarity,
                 )
-                for e in entities
+                for e, similarity in results
             ],
         )
 

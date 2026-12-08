@@ -2078,3 +2078,53 @@ class TestContradictionMutations:
         assert (
             body["data"]["resolveContradiction"]["rationaleHistory"] == extended["rationaleHistory"]
         )
+
+
+class TestQuerySimilarity:
+    """ADR-0058: Query.query reports similarity and accepts minSimilarity."""
+
+    def _two(self, tmp_path: Path) -> tuple[TestClient, dict[str, str], str]:
+        kb = _kb(tmp_path)
+        match = kb.create_entity("Person", author=HUMAN)
+        kb.propose(match.id, "Person.name", "Ada Lovelace", "Text", HUMAN)
+        other = kb.create_entity("Person", author=HUMAN)
+        kb.propose(other.id, "Person.name", "Zebra Zephyr", "Text", HUMAN)
+        kb.reindex()
+        client, _ = _client(kb)
+        token, _ = kb.issue_token(HUMAN, author=ADMIN)
+        return client, _auth(token), match.id
+
+    def test_semantic_results_carry_similarity(self, tmp_path: Path) -> None:
+        client, headers, match = self._two(tmp_path)
+        body = _gql(
+            client,
+            '{ query(concept: "Person", semantic: "Ada Lovelace") { entities { id similarity } } }',
+            headers=headers,
+        )
+        entities = body["data"]["query"]["entities"]
+        assert entities[0]["id"] == match
+        assert entities[0]["similarity"] == pytest.approx(1.0, abs=1e-5)
+
+    def test_non_semantic_results_have_null_similarity(self, tmp_path: Path) -> None:
+        client, headers, _ = self._two(tmp_path)
+        body = _gql(
+            client, '{ query(concept: "Person") { entities { similarity } } }', headers=headers
+        )
+        assert [e["similarity"] for e in body["data"]["query"]["entities"]] == [None, None]
+
+    def test_min_similarity_filters(self, tmp_path: Path) -> None:
+        client, headers, match = self._two(tmp_path)
+        body = _gql(
+            client,
+            '{ query(concept: "Person", semantic: "Ada Lovelace", minSimilarity: 0.99)'
+            " { entities { id } } }",
+            headers=headers,
+        )
+        assert [e["id"] for e in body["data"]["query"]["entities"]] == [match]
+
+    def test_min_similarity_without_semantic_is_a_validation_error(self, tmp_path: Path) -> None:
+        client, headers, _ = self._two(tmp_path)
+        body = _gql(
+            client, '{ query(concept: "Person", minSimilarity: 0.5) { count } }', headers=headers
+        )
+        assert _error_codes(body) == ["VALIDATION_ERROR"]

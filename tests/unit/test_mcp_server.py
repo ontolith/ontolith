@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from mcp.server.lowlevel.server import request_ctx
@@ -2628,3 +2629,37 @@ class TestBlanketErrorHandling:
         assert result["code"] == "NOT_FOUND"
         assert result["error"] == "Assertion not found: does-not-exist"
         assert result["detail"] == {}
+
+
+class TestQuerySimilarity:
+    """ADR-0058: ontolith.query reports similarity and accepts min_similarity."""
+
+    def _query(self, tmp_path: Path, **kwargs: Any) -> tuple[dict[str, Any], str]:
+        kb = _kb(tmp_path)
+        match = kb.create_entity("Person", author=HUMAN)
+        kb.propose(match.id, "Person.name", "Ada Lovelace", "Text", HUMAN)
+        other = kb.create_entity("Person", author=HUMAN)
+        kb.propose(other.id, "Person.name", "Zebra Zephyr", "Text", HUMAN)
+        kb.reindex()
+        mcp, _ = _server(kb)
+        result = mcp._tool_manager.get_tool("ontolith.query").fn(
+            concept="Person", token=kb.issue_token(HUMAN, author=ADMIN)[0], **kwargs
+        )
+        return result, match.id
+
+    def test_semantic_results_carry_similarity(self, tmp_path: Path) -> None:
+        result, match = self._query(tmp_path, semantic="Ada Lovelace")
+        assert result["entities"][0]["id"] == match
+        assert result["entities"][0]["similarity"] == pytest.approx(1.0, abs=1e-5)
+
+    def test_non_semantic_results_have_no_similarity_key(self, tmp_path: Path) -> None:
+        result, _ = self._query(tmp_path)
+        assert all("similarity" not in e for e in result["entities"])
+
+    def test_min_similarity_filters(self, tmp_path: Path) -> None:
+        result, match = self._query(tmp_path, semantic="Ada Lovelace", min_similarity=0.99)
+        assert [e["id"] for e in result["entities"]] == [match]
+
+    def test_min_similarity_without_semantic_is_a_validation_error(self, tmp_path: Path) -> None:
+        result, _ = self._query(tmp_path, min_similarity=0.5)
+        assert result["code"] == "VALIDATION_ERROR"
