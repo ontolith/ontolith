@@ -81,13 +81,13 @@ def main() -> None:
 
     print("Current title (status=active only, the default):")
     for a in kb.assertions(subject=dana.id, predicate="Person.title"):
-        print(f"  {a.value!r} (valid_from={a.valid_from.date()})")
+        print(f"  {a.value!r} (valid_from={a.valid_from:%Y-%m-%d})")
     print()
 
     print("Full history (status=None -- superseded assertions are kept, never deleted):")
     for a in kb.assertions(subject=dana.id, predicate="Person.title", status=None):
         vt = a.valid_to.date() if a.valid_to else "open"
-        print(f"  {a.value!r} — {a.status} (valid {a.valid_from.date()} to {vt})")
+        print(f"  {a.value!r} — {a.status} (valid {a.valid_from:%Y-%m-%d} to {vt})")
     print()
 
     # --- Time travel ---

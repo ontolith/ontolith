@@ -116,7 +116,7 @@ def main() -> None:
     print("min_confidence(0.8) — keeps an entity only if AT LEAST ONE assertion clears 0.8:")
     results = kb.query("Researcher").min_confidence(0.8).all()
     print(
-        f"  {sorted(r.natural_key for r in results)} (linus is excluded — every one of his assertions was recorded at confidence=0.4)"
+        f"  {sorted(r.natural_key or '' for r in results)} (linus is excluded — every one of his assertions was recorded at confidence=0.4)"
     )
 
     kb.close()
