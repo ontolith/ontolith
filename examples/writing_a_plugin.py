@@ -15,9 +15,24 @@ This example demonstrates:
 
 import tempfile
 from pathlib import Path
+from typing import Protocol, cast
 
 from ontolith import Ontology
 from ontolith.plugins.registry import PluginRegistry
+
+
+class SandboxedImporter(Protocol):
+    """What `LoadedPlugin.instance` offers for the CSV importer when isolated.
+
+    `instance` is typed `object`: with `isolate=True` it is a proxy that
+    forwards the plugin's protocol method to a child process, and a
+    dataclass result comes back as a plain dict. A `Protocol` plus `cast`
+    states that shape for a type checker.
+    """
+
+    plugin_class: type
+
+    def import_(self, source: object, kb: object) -> dict[str, int]: ...
 
 
 def main() -> None:
@@ -47,7 +62,8 @@ def main() -> None:
     )
     print(f"✓ Registered as principal {loaded.principal_id!r}")
     print(f"  Manifest: {loaded.manifest.name} v{loaded.manifest.version}")
-    print(f"  Sandboxed: {loaded.instance.__class__.__name__} wraps {loaded.instance.plugin_class}")
+    importer = cast(SandboxedImporter, loaded.instance)
+    print(f"  Sandboxed: {loaded.instance.__class__.__name__} wraps {importer.plugin_class}")
     print()
 
     # One CSV "row" = one assertion. Entities are created (deduplicated
@@ -63,12 +79,12 @@ def main() -> None:
         },
     ]
 
-    # loaded.instance.import_(...) is called exactly as you'd call the
+    # importer.import_(...) is called exactly as you'd call the
     # real CsvImporter object -- isolate=True (the default) means this
     # call actually crosses into a spawned child process and back, but
     # that round-trip is transparent to the caller.
     print("Importing rows through the sandboxed plugin...")
-    report = loaded.instance.import_(rows, loaded.view)
+    report = importer.import_(rows, loaded.view)
     # A dataclass return value crosses an isolated call as a plain dict
     # (the sandbox can't pickle arbitrary objects back safely).
     print(
