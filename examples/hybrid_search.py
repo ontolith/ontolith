@@ -98,9 +98,9 @@ def main() -> None:
     n = kb.reindex("Researcher")
     print(f"Indexed {n} researchers for semantic search.\n")
 
-    print("semantic('programming languages'):")
-    for r in kb.query("Researcher").semantic("programming languages").limit(2).all():
-        print(f"  {r.natural_key}")
+    print("semantic('programming languages'), with each match's similarity (ADR-0058):")
+    for hit in kb.query("Researcher").semantic("programming languages").limit(2).scored():
+        print(f"  {hit.entity.natural_key}  similarity={hit.similarity:.3f}")
     print()
 
     print(
