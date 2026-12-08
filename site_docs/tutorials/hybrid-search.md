@@ -14,12 +14,17 @@ control:
 
 ```python
 kb = Ontology.connect(db_path)  # embedder defaults to a lightweight HashingEmbedder
-n = kb.reindex("Researcher")  # re-embeds every Researcher's Text content
+n = kb.reindex("Researcher")  # embeds new or changed Researchers' Text content
 ```
 
 `reindex()` concatenates each entity's `Text`-typed active-assertion values
-and embeds that as one string. It's idempotent — call it again after adding
-more `Text` assertions and it picks up the new content. A real deployment
+and embeds that as one string. Call it again after adding more `Text`
+assertions and it picks up the new content. It only re-embeds entities whose
+text changed since their last embedding, so a repeat call with nothing new
+returns 0 and costs no embedding work. Switching to an embedder with a
+different `name` or dimension re-embeds everything automatically; if you
+change an embedder's model but keep its name, call `kb.reindex(force=True)`
+(or `ontolith reindex --force`). A real deployment
 would configure a production `Embedder` (any class implementing the
 `Embedder` protocol) instead of the default `HashingEmbedder`, which exists
 so examples and tests don't need to download an ML model.
