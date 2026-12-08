@@ -9,9 +9,10 @@ because StorageBackend is an abstract protocol, not a concrete implementation.
 The dependency rule prevents domain logic from importing concrete adapters.
 """
 
+from collections.abc import Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from ontolith.core import Assertion, AssertionEvent, Entity, Namespace
 from ontolith.govern.contradiction import Contradiction
@@ -923,4 +924,28 @@ class StorageBackend(Protocol):
         ...
 
 
-__all__ = ["StorageBackend", "VECTOR_SCOPES", "DEFAULT_NAMESPACE"]
+@runtime_checkable
+class BulkEntityBackend(Protocol):
+    """Optional storage capability: fetch many entities in one call (ADR-0059).
+
+    Not part of `StorageBackend`, so a backend written against an earlier
+    release keeps working: callers check `isinstance(backend,
+    BulkEntityBackend)` and fall back to one `get_entity()` per id.
+    """
+
+    def get_entities(self, entity_ids: Sequence[str]) -> dict[str, Entity]:
+        """Retrieve every entity in `entity_ids` that exists.
+
+        Args:
+            entity_ids: Entity ids to fetch, in any order; duplicates are
+                allowed. Implementations must accept at least 1,000 ids
+                in one call.
+
+        Returns:
+            Entities keyed by id. An id with no entity is absent, never an
+            error. Ordering is the caller's job.
+        """
+        ...
+
+
+__all__ = ["StorageBackend", "BulkEntityBackend", "VECTOR_SCOPES", "DEFAULT_NAMESPACE"]

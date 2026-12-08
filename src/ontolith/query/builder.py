@@ -12,7 +12,7 @@ from typing import Any
 
 from ontolith.core import Embedder, Entity
 from ontolith.core.errors import ValidationError
-from ontolith.store.base import StorageBackend
+from ontolith.store.base import BulkEntityBackend, StorageBackend
 
 # Ranking algorithm (ADR-0020 amendment): vector-search-first, symbolic-intersect.
 # .semantic() overfetches 10x the caller's .limit() (or 10x this default if no
@@ -591,9 +591,19 @@ class QueryBuilder:
         # (already-bounded) candidate count (KI-058 review, round 2: an
         # earlier version here did do a full entities(as_of_time=...) scan
         # and measured a 25x regression at 20k entities).
+        # ADR-0059: one round trip for every candidate when the backend can,
+        # instead of one get_entity() per id.
+        if isinstance(self._backend, BulkEntityBackend):
+            found = self._backend.get_entities(ranked_ids)
+        else:
+            found = {}
+            for entity_id in ranked_ids:
+                single = self._backend.get_entity(entity_id)
+                if single is not None:
+                    found[entity_id] = single
         entities = []
         for entity_id in ranked_ids:
-            entity = self._backend.get_entity(entity_id)
+            entity = found.get(entity_id)
             if (
                 entity is not None
                 and entity.namespace == self._namespace

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Bulk entity lookup for semantic queries (#216, ADR-0059).** A new optional storage capability,
+  `ontolith.store.BulkEntityBackend`, fetches many entities in one call with `get_entities(ids)`.
+  The SQLite and DuckDB backends implement it, and `.semantic()` queries use it instead of one
+  lookup per candidate. A threshold query over 1,000 candidates at 3,000 entities drops from about
+  320 ms to about 140 ms p95 on DuckDB, and from about 21 ms to 16 ms on SQLite. Third-party
+  backends without `get_entities` keep working through the previous per-id path.
 - **Similarity scores and a threshold for semantic queries (#196, ADR-0058).**
   `QueryBuilder.scored()` returns each match of a `.semantic()` query as a `ScoredEntity`
   (`entity`, `similarity`, `distance`), in the same order as `.all()`. `similarity` is cosine

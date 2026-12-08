@@ -1,6 +1,11 @@
 """Storage layer and backend abstractions."""
 
-from ontolith.store.base import DEFAULT_NAMESPACE, VECTOR_SCOPES, StorageBackend
+from ontolith.store.base import (
+    DEFAULT_NAMESPACE,
+    VECTOR_SCOPES,
+    BulkEntityBackend,
+    StorageBackend,
+)
 from ontolith.store.redaction import (
     ErasureCounts,
     ProposalRedaction,
@@ -10,6 +15,7 @@ from ontolith.store.redaction import (
 
 __all__ = [
     "StorageBackend",
+    "BulkEntityBackend",
     "RedactionBackend",
     "RedactionPlan",
     "ProposalRedaction",
