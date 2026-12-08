@@ -1302,10 +1302,15 @@ class Ontology:
         Closes an open window at `now`, but never widens a window already
         closed by a prior supersession/retraction — retraction must only
         ever narrow validity, never rewrite history (bitemporal.md #1-2).
+        A window that has not started yet closes at its own valid_from
+        instead, leaving a zero-length window (never valid) rather than
+        valid_to < valid_from (KI-119).
         """
         current = self.backend.get_assertion(assertion_id)
         if current is not None and current.valid_to is not None:
             return None
+        if current is not None and current.valid_from is not None and current.valid_from > now:
+            return current.valid_from.isoformat()
         return now.isoformat()
 
     @staticmethod
