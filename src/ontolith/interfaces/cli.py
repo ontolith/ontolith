@@ -8,6 +8,7 @@ from typing import Annotated, get_args
 import typer
 
 from ontolith import Ontology
+from ontolith.core import Entity
 from ontolith.core.errors import ValidationError
 from ontolith.govern.contradiction import ContradictionState, safe_rationale_history
 from ontolith.govern.proposal import ProposalState
@@ -433,7 +434,17 @@ def query_entities(
             help="Rank results by vector similarity to this text (SPEC §11.3) instead "
             "of/in addition to --where. Only sees content indexed by the most recent "
             "'ontolith reindex' — an entity asserted since then won't match until "
-            "reindexed again.",
+            "reindexed again. Each result shows its similarity (cosine, higher is "
+            "closer).",
+        ),
+    ] = None,
+    min_similarity: Annotated[
+        float | None,
+        typer.Option(
+            "--min-similarity",
+            help="With --semantic, keep only results at or above this cosine "
+            "similarity (-1.0 to 1.0), e.g. 0.85 for likely duplicates. Applied "
+            "before --limit (ADR-0058).",
         ),
     ] = None,
     min_confidence: Annotated[
@@ -486,6 +497,9 @@ def query_entities(
     exposes bitemporal time-travel on `query` today (KI-058). The Python
     SDK's `kb.as_of(t)` has it too, ahead of this command.
     """
+    if min_similarity is not None and semantic is None:
+        typer.echo("Error: --min-similarity requires --semantic", err=True)
+        raise typer.Exit(1)
     kb = _kb()
     try:
         q = kb.query(concept)
@@ -499,7 +513,7 @@ def query_entities(
                 filters[k.strip()] = v.strip()
             q = q.where(**filters)
         if semantic is not None:
-            q = q.semantic(semantic)
+            q = q.semantic(semantic, min_similarity=min_similarity)
         if min_confidence is not None:
             q = q.min_confidence(min_confidence)
         if trust_at_least is not None:
@@ -510,12 +524,20 @@ def query_entities(
             q = q.include_history()
         if limit is not None:
             q = q.limit(limit)
-        results = q.all()
+        results: list[tuple[Entity, float | None]] = (
+            [(s.entity, s.similarity) for s in q.scored()]
+            if semantic is not None
+            else [(e, None) for e in q.all()]
+        )
         if not results:
             typer.echo("No entities found.")
             return
-        for entity in results:
-            typer.echo(f"{entity.id}  concept={entity.concept}  key={entity.natural_key or '-'}")
+        for entity, similarity in results:
+            line = f"{entity.id}  concept={entity.concept}  key={entity.natural_key or '-'}"
+            if similarity is not None:
+                # + 0.0 turns a rounded -0.0 into 0.0 so it never prints "-0.000".
+                line += f"  similarity={round(similarity, 3) + 0.0:.3f}"
+            typer.echo(line)
     except typer.Exit:
         raise
     except Exception as exc:

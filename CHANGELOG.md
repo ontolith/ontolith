@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Similarity scores and a threshold for semantic queries (#196, ADR-0058).**
+  `QueryBuilder.scored()` returns each match of a `.semantic()` query as a `ScoredEntity`
+  (`entity`, `similarity`, `distance`), in the same order as `.all()`. `similarity` is cosine
+  similarity, higher is closer. `.semantic(text, min_similarity=0.85)` keeps only matches at or above
+  a threshold, applied before `.limit()`; without a `.limit()` a threshold query considers the 1,000
+  nearest candidates instead of 200, and matches beyond those are dropped. REST `POST /query`, GraphQL `query`, MCP `ontolith.query` and the
+  CLI `query` command accept `min_similarity` and report each semantic match's `similarity`. All
+  additions are optional; existing calls and responses are unchanged apart from the new field.
+
 ### Fixed
 - **Retracting a future-dated assertion left `valid_to` before `valid_from` (KI-119).** Retraction
   closed every open window at the retraction time, including one that had not started yet. It now

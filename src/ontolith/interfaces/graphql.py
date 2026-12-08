@@ -91,6 +91,7 @@ from strawberry.extensions import (
 from strawberry.fastapi import GraphQLRouter
 from strawberry.scalars import JSON
 
+from ontolith.core import Entity
 from ontolith.core.errors import (
     AuthError,
     NotFoundError,
@@ -260,12 +261,17 @@ class EntityType:
 
 @strawberry.type
 class EntitySummaryType:
-    """A single entity's summary fields, as returned in Query.query's result list."""
+    """A single entity's summary fields, as returned in Query.query's result list.
+
+    `similarity` is the cosine similarity to the query text on a semantic
+    query (higher is closer), null otherwise (ADR-0058).
+    """
 
     id: str
     concept: str
     natural_key: str | None
     created_at: str
+    similarity: float | None = None
 
 
 @strawberry.type
@@ -632,8 +638,11 @@ def _execute_query(
     limit: int | None,
     include_flagged: bool,
     include_history: bool,
+    min_similarity: float | None = None,
 ) -> QueryResultType:
     """Blocking body of Query.query."""
+    if min_similarity is not None and semantic is None:
+        raise ValidationError("min_similarity requires semantic")
     builder = kb.query(concept)
     if filters:
         keys = [f.key for f in filters]
@@ -642,7 +651,7 @@ def _execute_query(
             raise ValidationError(f"Duplicate filter keys: {duplicates}")
         builder = builder.where(**{f.key: f.value for f in filters})
     if semantic is not None:
-        builder = builder.semantic(semantic)
+        builder = builder.semantic(semantic, min_similarity=min_similarity)
     if min_confidence is not None:
         builder = builder.min_confidence(min_confidence)
     if trust_at_least is not None:
@@ -653,18 +662,23 @@ def _execute_query(
         builder = builder.include_history()
     if limit is not None:
         builder = builder.limit(limit)
-    entities = builder.all()
+    results: list[tuple[Entity, float | None]] = (
+        [(s.entity, s.similarity) for s in builder.scored()]
+        if semantic is not None
+        else [(e, None) for e in builder.all()]
+    )
     return QueryResultType(
         concept=concept,
-        count=len(entities),
+        count=len(results),
         entities=[
             EntitySummaryType(
                 id=e.id,
                 concept=e.concept,
                 natural_key=e.natural_key,
                 created_at=e.created_at.isoformat(),
+                similarity=similarity,
             )
-            for e in entities
+            for e, similarity in results
         ],
     )
 
@@ -883,11 +897,14 @@ class Query:
         limit: int | None = None,
         include_flagged: bool = False,
         include_history: bool = False,
+        min_similarity: float | None = None,
     ) -> QueryResultType:
         """Query entities of a concept, optionally filtered/ranked (mirrors
         REST's POST /query). `include_flagged`/`include_history` (KI-094)
         widen which assertion statuses `filters`/`min_confidence`/
-        `trust_at_least` may match against — SPEC §11.2/§10.3, ADR-0048."""
+        `trust_at_least` may match against — SPEC §11.2/§10.3, ADR-0048.
+        `minSimilarity` keeps only semantic matches at or above that cosine
+        similarity and requires `semantic` (ADR-0058)."""
         _require_principal(info)
         kb = _kb(info)
         return await run_in_threadpool(
@@ -901,6 +918,7 @@ class Query:
             limit=limit,
             include_flagged=include_flagged,
             include_history=include_history,
+            min_similarity=min_similarity,
         )
 
     @strawberry.field

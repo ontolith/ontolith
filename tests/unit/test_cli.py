@@ -2806,3 +2806,55 @@ class TestRedactionCommands:
         assert result.exit_code == 0
         status = runner.invoke(app, ["--db", str(path), "redaction", "status"])
         assert "erasure mode: redaction" in status.output and "enabled" in status.output
+
+
+class TestQuerySimilarity:
+    """ADR-0058: `query --semantic` prints similarity; --min-similarity filters."""
+
+    def _seed(self, temp_db: Path) -> str:
+        kb = Ontology.connect(temp_db)
+        alice = kb.create_principal("alice@example.com", kind="human", default_capability="write")
+        match = kb.create_entity("Person", author=alice.id)
+        kb.assert_literal(match.id, "Person.name", "Ada Lovelace", "Text", alice.id)
+        other = kb.create_entity("Person", author=alice.id)
+        kb.assert_literal(other.id, "Person.name", "Zebra Zephyr", "Text", alice.id)
+        kb.reindex()
+        kb.close()
+        return match.id
+
+    def test_semantic_output_shows_similarity(self, temp_db: Path) -> None:
+        match = self._seed(temp_db)
+        result = runner.invoke(
+            app, ["--db", str(temp_db), "query", "Person", "--semantic", "Ada Lovelace"]
+        )
+        assert result.exit_code == 0
+        first = result.output.splitlines()[0]
+        assert first.startswith(match)
+        assert "similarity=1.000" in first
+
+    def test_min_similarity_filters(self, temp_db: Path) -> None:
+        match = self._seed(temp_db)
+        result = runner.invoke(
+            app,
+            [
+                "--db",
+                str(temp_db),
+                "query",
+                "Person",
+                "--semantic",
+                "Ada Lovelace",
+                "--min-similarity",
+                "0.99",
+            ],
+        )
+        assert result.exit_code == 0
+        assert result.output.count("concept=Person") == 1
+        assert result.output.startswith(match)
+
+    def test_min_similarity_without_semantic_fails(self, temp_db: Path) -> None:
+        self._seed(temp_db)
+        result = runner.invoke(
+            app, ["--db", str(temp_db), "query", "Person", "--min-similarity", "0.5"]
+        )
+        assert result.exit_code == 1
+        assert "--min-similarity requires --semantic" in result.output

@@ -96,6 +96,7 @@ from ontolith.govern.operations import (
 )
 
 if TYPE_CHECKING:
+    from ontolith.core import Entity
     from ontolith.govern.policy import Decision
     from ontolith.govern.proposal import Proposal
     from ontolith.identity.ports import AuthProvider
@@ -168,6 +169,16 @@ def _parse_batch_ops(raw: list[dict[str, Any]]) -> list[BatchOp]:
             first = exc.errors()[0]
             raise ValidationError(f"ops[{index}]: {first['msg']} ({first['loc']})") from None
     return ops
+
+
+def _entity_summary(entity: Entity) -> dict[str, Any]:
+    """One entity as listed in an ``ontolith.query`` result."""
+    return {
+        "id": entity.id,
+        "concept": entity.concept,
+        "natural_key": entity.natural_key,
+        "created_at": entity.created_at.isoformat(),
+    }
 
 
 def _batch_response(proposal: Proposal, decision: Decision) -> dict[str, Any]:
@@ -506,6 +517,7 @@ def create_mcp_server(
         limit: int | None = None,
         include_flagged: bool = False,
         include_history: bool = False,
+        min_similarity: float | None = None,
     ) -> dict[str, Any]:
         """Query entities of a concept, optionally filtered/ranked/pinned in time.
 
@@ -538,7 +550,13 @@ def create_mcp_server(
                 similarity (SPEC §11.3) instead of/in addition to
                 ``filters``. Requires the server's ``Ontology`` to have an
                 ``Embedder`` configured; otherwise returns a
-                validation_error.
+                validation_error. Each returned entity then carries a
+                ``similarity`` key: cosine similarity to this text, higher
+                is closer (ADR-0058).
+            min_similarity: Optional floor in [-1, 1] on ``similarity`` for
+                a ``semantic`` query, e.g. 0.85 to find likely duplicates.
+                Applied before ``limit``. Requires ``semantic``; returns a
+                validation_error otherwise (ADR-0058).
             as_of: Optional ISO-8601 timestamp (SPEC §11.4) — reconstructs
                 the knowledge base as it stood at that point in time
                 instead of querying current state. The first of the four
@@ -606,6 +624,8 @@ def create_mcp_server(
         assert token is not None  # _bearer_token: exactly one of (token, error) is set
         try:
             auth_provider.resolve(token)
+            if min_similarity is not None and semantic is None:
+                raise ValidationError("min_similarity requires semantic")
             if as_of is not None:
                 try:
                     builder = kb.as_of(as_of).query(concept)
@@ -616,7 +636,7 @@ def create_mcp_server(
             if filters:
                 builder = builder.where(**filters)
             if semantic is not None:
-                builder = builder.semantic(semantic)
+                builder = builder.semantic(semantic, min_similarity=min_similarity)
             if min_confidence is not None:
                 builder = builder.min_confidence(min_confidence)
             if trust_at_least is not None:
@@ -627,22 +647,17 @@ def create_mcp_server(
                 builder = builder.include_history()
             if limit is not None:
                 builder = builder.limit(limit)
-            entities = builder.all()
+            rows: list[dict[str, Any]] = []
+            if semantic is not None:
+                for s in builder.scored():
+                    row = _entity_summary(s.entity)
+                    row["similarity"] = s.similarity
+                    rows.append(row)
+            else:
+                rows = [_entity_summary(e) for e in builder.all()]
         except OntolithError as exc:
             return _error_response(exc)
-        return {
-            "concept": concept,
-            "count": len(entities),
-            "entities": [
-                {
-                    "id": e.id,
-                    "concept": e.concept,
-                    "natural_key": e.natural_key,
-                    "created_at": e.created_at.isoformat(),
-                }
-                for e in entities
-            ],
-        }
+        return {"concept": concept, "count": len(rows), "entities": rows}
 
     # ------------------------------------------------------------------
     # ontolith.provenance — full trail for an assertion

@@ -20,7 +20,7 @@ from typing import Protocol
 import pytest
 
 from ontolith import Ontology
-from ontolith.core import Clock, IdProvider
+from ontolith.core import Clock, Embedder, IdProvider
 from ontolith.govern.policy import PolicyStrategy
 from ontolith.store.base import StorageBackend
 from ontolith.store.duckdb import DuckDBBackend
@@ -66,6 +66,7 @@ class KbFactory(Protocol):
         *,
         reuse_path: Path | None = None,
         policy: PolicyStrategy | None = None,
+        embedder: Embedder | None = None,
     ) -> Ontology: ...
 
 
@@ -91,12 +92,15 @@ class _KbFactoryImpl:
         *,
         reuse_path: Path | None = None,
         policy: PolicyStrategy | None = None,
+        embedder: Embedder | None = None,
     ) -> Ontology:
         self._counter += 1
         path = reuse_path or (self._tmp_path / f"kb-{self._counter}.db")
         self.last_path = path
         backend = self._factory(path, clock)
-        return Ontology(backend, clock=clock, id_provider=id_provider, policy=policy)
+        return Ontology(
+            backend, clock=clock, id_provider=id_provider, policy=policy, embedder=embedder
+        )
 
 
 @pytest.fixture

@@ -4,6 +4,9 @@ Per SPEC §12.2: Query builder provides .where() filtering and traversal.
 SPEC §11.3 additionally names semantic (vector) search — see .semantic().
 """
 
+import math
+import numbers
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -48,6 +51,29 @@ on a low-selectivity predicate can still exceed it, in which case the hint
 is simply not passed (safe — see `_apply_confidence_trust_filters`)."""
 
 
+@dataclass(frozen=True)
+class ScoredEntity:
+    """An entity returned by a semantic query, with how close it matched (ADR-0058).
+
+    Attributes:
+        entity: The matching entity.
+        similarity: Cosine similarity to the query text, in [-1, 1]; higher
+            is closer. Computed as `1 - distance**2 / 2`, which holds because
+            embedders return unit-normalized vectors.
+        distance: The backend's L2 distance between the two embeddings;
+            lower is closer.
+    """
+
+    entity: Entity
+    similarity: float
+    distance: float
+
+
+def _similarity(distance: float) -> float:
+    """Cosine similarity from L2 distance between unit vectors, clamped to [-1, 1]."""
+    return max(-1.0, min(1.0, 1.0 - distance * distance / 2.0))
+
+
 class QueryBuilder:
     """Fluent query interface for entities.
 
@@ -82,6 +108,7 @@ class QueryBuilder:
         self._as_of_time = as_of_time
         self._embedder = embedder
         self._semantic_text: str | None = None
+        self._min_similarity: float | None = None
         self._min_confidence: float | None = None
         self._trust_at_least: int | None = None
         self._limit: int | None = None
@@ -196,7 +223,7 @@ class QueryBuilder:
         except (TypeError, ValueError) as exc:
             raise ValidationError(f"where({prop}__{operator}={value!r}) is not a number") from exc
 
-    def semantic(self, text: str) -> "QueryBuilder":
+    def semantic(self, text: str, *, min_similarity: float | None = None) -> "QueryBuilder":
         """Rank results by vector similarity to `text` (SPEC §11.3).
 
         Results are embedded entities (see `Ontology.reindex()`) ranked by
@@ -210,13 +237,42 @@ class QueryBuilder:
         versions. Results are always ranked by an entity's *current*
         embedded content, never its content as it stood at `as_of_time`.
 
+        Use `.scored()` instead of `.all()` to get each entity's similarity
+        (ADR-0058).
+
         Args:
             text: Query text, embedded via this builder's Embedder.
+            min_similarity: If set, keep only entities whose cosine similarity
+                to `text` is at or above this value, in [-1, 1]. Applied
+                before `.where()`, the confidence/trust filters and
+                `.limit()`. Without `.limit()`, a threshold query considers
+                up to the 1,000 nearest embeddings rather than the default
+                200. Embeddings are stored as 32-bit floats, so a score is
+                exact only to about 1e-6; avoid relying on equality at the
+                threshold.
 
         Returns:
             Self for chaining
+
+        Raises:
+            ValidationError: `min_similarity` is not a finite number in [-1, 1].
         """
+        floor: float | None = None
+        if min_similarity is not None:
+            # numbers.Real admits numpy scalars and Fraction (not Decimal);
+            # bool is excluded explicitly. float() can overflow for a huge int.
+            try:
+                if isinstance(min_similarity, bool) or not isinstance(min_similarity, numbers.Real):
+                    raise TypeError
+                floor = float(min_similarity)
+            except (TypeError, ValueError, OverflowError):
+                floor = math.nan
+            if not math.isfinite(floor) or not -1.0 <= floor <= 1.0:
+                raise ValidationError(
+                    f"min_similarity must be a number between -1 and 1, got {min_similarity!r}"
+                )
         self._semantic_text = text
+        self._min_similarity = floor
         return self
 
     def min_confidence(self, threshold: float) -> "QueryBuilder":
@@ -377,16 +433,52 @@ class QueryBuilder:
         Returns:
             List of matching entities (may be empty)
         """
-        entities = self._base_candidates()
-        entities = self._apply_confidence_trust_filters(entities)
-        if self._limit is not None:
-            entities = entities[: self._limit]
-        return entities
+        return [entity for entity, _ in self._execute()]
 
-    def _base_candidates(self) -> list[Entity]:
+    def scored(self) -> list[ScoredEntity]:
+        """Execute a semantic query and return each entity with its score (ADR-0058).
+
+        Same entities, in the same order, as `.all()`.
+
+        Returns:
+            One `ScoredEntity` per match, closest first.
+
+        Raises:
+            ValidationError: `.semantic()` was not called on this builder.
+        """
+        if self._semantic_text is None:
+            raise ValidationError("scored() requires semantic(); call .semantic(text) first")
+        results = []
+        for entity, distance in self._execute():
+            assert distance is not None  # every semantic candidate carries one
+            results.append(
+                ScoredEntity(entity=entity, similarity=_similarity(distance), distance=distance)
+            )
+        return results
+
+    def _execute(self) -> list[tuple[Entity, float | None]]:
+        """Run the query: candidates, confidence/trust filters, then limit.
+
+        Each entity is paired with its vector distance on a semantic query,
+        or None otherwise.
+        """
+        candidates = self._base_candidates()
+        kept = self._apply_confidence_trust_filters([entity for entity, _ in candidates])
+        if len(kept) != len(candidates):
+            kept_ids = {entity.id for entity in kept}
+            candidates = [pair for pair in candidates if pair[0].id in kept_ids]
+        if self._limit is not None:
+            candidates = candidates[: self._limit]
+        return candidates
+
+    def _base_candidates(self) -> list[tuple[Entity, float | None]]:
         """Resolve the pre-confidence/trust/limit candidate list."""
         if self._semantic_text is not None:
-            return self._semantic_candidates()
+            return list(self._semantic_candidates())
+        return [(entity, None) for entity in self._symbolic_candidates()]
+
+    def _symbolic_candidates(self) -> list[Entity]:
+        """Candidates for a query without `.semantic()`."""
         if not self._filters:
             return self._backend.entities(
                 namespace=self._namespace,
@@ -415,7 +507,7 @@ class QueryBuilder:
             for (prop, operator), value in self._filters.items()
         ]
 
-    def _semantic_candidates(self) -> list[Entity]:
+    def _semantic_candidates(self) -> list[tuple[Entity, float]]:
         """Vector-search-first ranking, optionally intersected with .where().
 
         Overfetches from the vector index, then (if .where() is also set)
@@ -453,9 +545,18 @@ class QueryBuilder:
         assert self._semantic_text is not None
 
         query_vec = self._embedder.embed([self._semantic_text])[0]
-        limit_val = self._limit if self._limit is not None else _DEFAULT_OVERFETCH
-        overfetch = min(max(limit_val, _OVERFETCH_MULTIPLIER * limit_val), _MAX_OVERFETCH)
+        if self._limit is None and self._min_similarity is not None:
+            # ADR-0058: the threshold bounds the result, so the default
+            # 200-candidate window would silently cut it short.
+            overfetch = _MAX_OVERFETCH
+        else:
+            limit_val = self._limit if self._limit is not None else _DEFAULT_OVERFETCH
+            overfetch = min(max(limit_val, _OVERFETCH_MULTIPLIER * limit_val), _MAX_OVERFETCH)
         ranked = self._backend.vector_search("entity", query_vec, overfetch)
+        if self._min_similarity is not None:
+            floor = self._min_similarity
+            ranked = [(eid, d) for eid, d in ranked if _similarity(d) >= floor]
+        distances = dict(ranked)
         ranked_ids = [entity_id for entity_id, _ in ranked]
 
         if self._filters:
@@ -489,7 +590,7 @@ class QueryBuilder:
                 and entity.concept == self._concept
                 and (self._as_of_time is None or entity.created_at <= self._as_of_time)
             ):
-                entities.append(entity)
+                entities.append((entity, distances[entity_id]))
         return entities
 
     def _apply_confidence_trust_filters(self, entities: list[Entity]) -> list[Entity]:
@@ -575,4 +676,4 @@ class QueryBuilder:
         return len(self.all())
 
 
-__all__ = ["QueryBuilder"]
+__all__ = ["QueryBuilder", "ScoredEntity"]

@@ -418,6 +418,7 @@ amendment).
 ### 11.3 Hybrid retrieval
 - Semantic search runs over entity- and/or assertion-level embeddings via the active `Embedder` and the vector store (sqlite-vec by default).
 - Results from symbolic and semantic paths **MUST** be combinable; ranking strategy is implementation-defined but **MUST** expose `confidence`, `recency`, and `trust` as signals.
+- A semantic query **MUST** be able to report each result's similarity to the query text and to keep only results at or above a similarity threshold. The SDK reports cosine similarity through `.scored()` and takes the threshold as `.semantic(text, min_similarity=...)`; the other interfaces expose the same (ADR-0058).
 
 ### 11.4 Temporal queries (`as_of`)
 `kb.as_of(t)` returns a read-only view where an assertion is visible iff `valid_from ≤ t < (valid_to or ∞)` and it was asserted by `t` — the full rule for an assertion that never changed status. §11.2's status exclusions still apply under `as_of`: a `flagged` assertion is excluded as of whenever the dispute existed (point-in-time, not current status), opt-in via `.include_flagged()`; a `retracted` assertion is additionally excluded once its own retraction has itself become known (i.e. `t` is at or after the retraction's own assertion-time) even if its validity window still nominally covers `t`, opt-in via `.include_history()` (ADR-0049). A `superseded` assertion needs no such exclusion — its `valid_to` closure already encodes the real-world end point the window check above handles directly. Schema is resolved to the `schema_version` effective at `t`.
@@ -654,7 +655,7 @@ Default tool set — **read and propose only**, no direct write (PRD §16, decis
 | Tool | Input (JSON Schema, abbreviated) | Effect |
 |---|---|---|
 | `ontolith.schema` | `{namespace}` | Return concepts/relations/temporality, and the personal marks (`personal` on a property, `personal_key` on a concept). |
-| `ontolith.query` | `{concept, filters?, semantic?, as_of?, min_confidence?, trust_at_least?, limit?, include_flagged?, include_history?}` | Symbolic + semantic retrieval. |
+| `ontolith.query` | `{concept, filters?, semantic?, min_similarity?, as_of?, min_confidence?, trust_at_least?, limit?, include_flagged?, include_history?}` | Symbolic + semantic retrieval. Each result of a `semantic` query carries a `similarity` (ADR-0058). |
 | `ontolith.get` | `{namespace, concept, natural_key}` | Fetch an entity + current assertions. |
 | `ontolith.provenance` | `{assertion_id}` | Return the provenance projection (§5.4). |
 | `ontolith.propose` | `{namespace, ops[], source, confidence?, rationale?}` | Create a proposal (policy decides). |

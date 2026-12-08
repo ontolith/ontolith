@@ -30,6 +30,40 @@ so examples and tests don't need to download an ML model.
 kb.query("Researcher").semantic("programming languages").limit(2).all()
 ```
 
+## Similarity scores and thresholds
+
+`.all()` returns only the entities. To see how close each one is, end the
+query with `.scored()` instead. It returns the same entities in the same
+order, each as a `ScoredEntity` with a `similarity` (cosine, from -1 to 1;
+higher is closer) and the backend's raw L2 `distance`:
+
+```python
+for hit in kb.query("Researcher").semantic("programming languages").limit(2).scored():
+    print(hit.entity.natural_key, round(hit.similarity, 3))
+```
+
+To keep only close matches, for example to find likely duplicates, pass a
+threshold:
+
+```python
+kb.query("Claim").semantic(new_claim_text, min_similarity=0.85).scored()
+```
+
+The threshold applies before `.where()`, the confidence and trust filters
+and `.limit()`. Without a `.limit()`, a threshold query considers the 1,000
+nearest embeddings instead of the usual 200. That is still a ceiling: matches
+beyond the 1,000 nearest are dropped without a warning. With a `.limit(n)`,
+only the `10 × n` nearest are considered, so combined with a selective
+`.where()` a limited query can return fewer results than an unlimited one.
+Embeddings are stored as 32-bit floats, so a score is exact only to about
+`1e-6`; don't rely on a match landing exactly on the threshold. Scores come
+from each entity's embedding as of the last `reindex()`, so they reflect
+current content even under `.as_of()`.
+
+The same `similarity` field and `min_similarity` parameter are available on
+REST `POST /query`, GraphQL `query` (`minSimilarity`), the MCP
+`ontolith.query` tool and the CLI (`--min-similarity`).
+
 ## Intersecting with a symbolic filter
 
 ```python
