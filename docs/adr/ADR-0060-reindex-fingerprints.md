@@ -50,7 +50,7 @@ Skipping needs a record of what each stored vector was embedded from. The vector
 - An entity whose text embeds to the zero vector gets no vector (KI-120), so it gets no fingerprint either and is passed to the embedder again on every call, though not counted. Recording a fingerprint without a vector would break the capability's contract; such entities are expected to be rare.
 - The fingerprint is an unsalted hash, so someone with the database file can test a guess of an entity's text against it. The vector and the text itself sit in the same file, so this exposes nothing new, and erasure removes it.
 - An older build opening a file written by this one ignores the table. If it then reindexes, its plain upserts don't clear fingerprints, and a newer build could skip an entity whose vector the older build replaced. The older build embeds the same text, so the vector stays correct unless the embedder differs between the two builds; `reindex(force=True)` repairs it.
-- An entity whose text is fully retracted keeps its old vector, as before; tracked as #220.
+- An entity whose text is fully retracted keeps its old vector, as before; tracked as #220 and addressed by ADR-0061.
 
 **Tests:** vectors on both backends for skipping unchanged entities, re-embedding changed and new ones, an embedder change, `force`, the concept filter, a plain upsert clearing the fingerprint, `vector_fingerprints` with missing and duplicate ids, the fallback on a backend without the capability, and, on SQLite, erasure removing the fingerprint row and its bytes from the database file.
 
