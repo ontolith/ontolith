@@ -24,7 +24,9 @@ text changed since their last embedding, so a repeat call with nothing new
 returns 0 and costs no embedding work. Switching to an embedder with a
 different `name` or dimension re-embeds everything automatically; if you
 change an embedder's model but keep its name, call `kb.reindex(force=True)`
-(or `ontolith reindex --force`). A real deployment
+(or `ontolith reindex --force`). An entity whose `Text` assertions have all
+been retracted has its vector removed, so it stops matching semantic queries.
+Like added text, this takes effect at the next `reindex()`. A real deployment
 would configure a production `Embedder` (any class implementing the
 `Embedder` protocol) instead of the default `HashingEmbedder`, which exists
 so examples and tests don't need to download an ML model.
