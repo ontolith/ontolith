@@ -553,11 +553,22 @@ def reindex(
         str | None,
         typer.Option("--concept", help="Only re-index entities of this concept."),
     ] = None,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Re-embed every entity, even unchanged ones (after an embedder model change).",
+        ),
+    ] = False,
 ) -> None:
-    """Re-embed entities' Text content into the vector index (SPEC §11.3)."""
+    """Re-embed changed entities' Text content into the vector index (SPEC §11.3).
+
+    Unchanged entities are skipped (ADR-0060); the count is of entities
+    embedded by this run.
+    """
     kb = _kb()
     try:
-        count = kb.reindex(concept=concept)
+        count = kb.reindex(concept=concept, force=force)
         typer.echo(f"Reindexed {count} entit{'y' if count == 1 else 'ies'}.")
     except Exception as exc:
         typer.echo(f"Error: {exc}", err=True)

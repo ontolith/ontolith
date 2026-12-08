@@ -948,4 +948,63 @@ class BulkEntityBackend(Protocol):
         ...
 
 
-__all__ = ["StorageBackend", "BulkEntityBackend", "VECTOR_SCOPES", "DEFAULT_NAMESPACE"]
+@runtime_checkable
+class FingerprintedVectorBackend(Protocol):
+    """Optional storage capability: remember what each vector was embedded from (ADR-0060).
+
+    `Ontology.reindex()` stores a fingerprint next to each vector and skips
+    an entity whose fingerprint is unchanged. Not part of `StorageBackend`,
+    so a backend written against an earlier release keeps working: callers
+    check `isinstance(backend, FingerprintedVectorBackend)` and otherwise
+    re-embed everything.
+
+    A backend that implements this must also:
+
+    - clear `(scope, id)`'s fingerprint in its plain `vector_upsert`, so a
+      vector written without one is never taken as current;
+    - remove the fingerprints of erased entities wherever it removes their
+      vectors, since a fingerprint is derived from their text.
+    """
+
+    def vector_fingerprints(self, scope: str, ids: Sequence[str]) -> dict[str, str]:
+        """Return the stored fingerprint of each id that has one.
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            ids: Ids to look up; duplicates are allowed. Implementations must
+                accept any number of ids in one call.
+
+        Returns:
+            Fingerprints keyed by id. An id with no vector, or with a vector
+            written by a plain `vector_upsert`, is absent.
+        """
+        ...
+
+    def vector_upsert_fingerprinted(
+        self, scope: str, id: str, vec: list[float], fingerprint: str
+    ) -> None:
+        """Insert or replace the vector for `(scope, id)` and record its fingerprint.
+
+        If the call fails part-way, the id must be left with no fingerprint
+        rather than a fingerprint for a vector that was not written.
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            id: Entity or assertion ID the vector represents.
+            vec: Embedding vector.
+            fingerprint: Opaque string identifying what `vec` was embedded from.
+
+        Raises:
+            ValidationError: As `vector_upsert`.
+            StorageError: If persistence fails.
+        """
+        ...
+
+
+__all__ = [
+    "StorageBackend",
+    "BulkEntityBackend",
+    "FingerprintedVectorBackend",
+    "VECTOR_SCOPES",
+    "DEFAULT_NAMESPACE",
+]

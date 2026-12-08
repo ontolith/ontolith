@@ -43,7 +43,7 @@ Everything is additive: no storage change, no `format_version` change, no port c
 - Scores are only as meaningful as the embedder. A third-party embedder that breaks the unit-normalization contract gives wrong similarities; the clamp keeps them in range but does not make them right.
 - A threshold query considers at most 1,000 nearest vectors; matches beyond them are dropped without a warning. It also fetched up to 1,000 entity rows one by one, so its cost grew with the number of matches (about 17 ms p95 at 3,000 entities on SQLite with the default embedder, against about 3 ms without a threshold). ADR-0059 replaces that with one bulk lookup.
 - Embeddings are stored as 32-bit floats, so a score is exact only to about 1e-6. A match sitting exactly on the threshold can fall just below it. No tolerance is added: it would quietly change what the threshold means. The backends round differently (SQLite computes the distance from a 32-bit query vector, DuckDB in 64-bit), so the same match can score a few times 1e-8 apart on the two; "portable" above means independent of the distance metric, not bit-identical.
-- Reindexing cost (re-embedding unchanged entities) is out of scope; tracked as issue #214.
+- Reindexing cost (re-embedding unchanged entities) is out of scope; tracked as issue #214 and addressed by ADR-0060.
 
 **Tests:** vectors on both backends for `scored()` order and values, `min_similarity` filtering with and without `.limit()` and `.where()`, the 200-candidate default being lifted by a threshold, invalid thresholds, `scored()` without `.semantic()`, and each interface's new parameter and field.
 

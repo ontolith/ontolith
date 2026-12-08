@@ -4,6 +4,7 @@ from ontolith.store.base import (
     DEFAULT_NAMESPACE,
     VECTOR_SCOPES,
     BulkEntityBackend,
+    FingerprintedVectorBackend,
     StorageBackend,
 )
 from ontolith.store.redaction import (
@@ -16,6 +17,7 @@ from ontolith.store.redaction import (
 __all__ = [
     "StorageBackend",
     "BulkEntityBackend",
+    "FingerprintedVectorBackend",
     "RedactionBackend",
     "RedactionPlan",
     "ProposalRedaction",

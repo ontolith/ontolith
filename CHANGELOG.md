@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`reindex()` skips entities whose text hasn't changed (#214, ADR-0060).** A fingerprint of the
+  embedder's name and dimension and each entity's text is stored next to its vector, so a repeat
+  `reindex()` embeds only new and changed entities. Switching embedders re-embeds everything
+  automatically, and `reindex(force=True)` / `ontolith reindex --force` re-embeds everything on
+  request. **Behaviour change:** `reindex()` still returns the number of entities it embedded, which
+  no longer includes unchanged ones, so a call with nothing to do returns 0. Backed by a new optional
+  storage capability, `ontolith.store.FingerprintedVectorBackend`, and a new `vector_fingerprint`
+  table on SQLite and DuckDB (created automatically; no migration). Erasure removes an entity's
+  fingerprint along with its vector.
 - **Bulk entity lookup for semantic queries (#216, ADR-0059).** A new optional storage capability,
   `ontolith.store.BulkEntityBackend`, fetches many entities in one call with `get_entities(ids)`.
   The SQLite and DuckDB backends implement it, and `.semantic()` queries use it instead of one

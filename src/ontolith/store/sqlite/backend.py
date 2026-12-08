@@ -739,6 +739,19 @@ class SQLiteBackend:
             ON vector_id_map(scope, vec_rowid)
         """)
 
+        # What each vector was embedded from (ADR-0060), so reindex() can
+        # skip unchanged entities. A new table, so no format_version bump.
+        # A row is only ever written together with its vector, and a plain
+        # vector_upsert or an erasure removes it.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS vector_fingerprint (
+                scope TEXT NOT NULL,
+                id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                PRIMARY KEY (scope, id)
+            ) WITHOUT ROWID
+        """)
+
         self.conn.commit()
 
     def begin(self) -> None:
@@ -1342,6 +1355,11 @@ class SQLiteBackend:
         the virtual table is recreated from the survivors (ADR-0056 §4).
         """
         cur = self.conn.cursor()
+        # A fingerprint is a hash of the erased text (ADR-0060).
+        cur.execute(
+            "DELETE FROM vector_fingerprint WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(sorted(ids)),),
+        )
         for scope_row in cur.execute("SELECT scope, dim FROM vector_scope").fetchall():
             scope, dim = scope_row["scope"], scope_row["dim"]
             self._validate_scope(scope)
@@ -2837,6 +2855,8 @@ class SQLiteBackend:
     def vector_upsert(self, scope: str, id: str, vec: list[float]) -> None:
         """Insert or replace the embedding vector for (scope, id).
 
+        Clears any fingerprint recorded for (scope, id) (ADR-0060).
+
         Args:
             scope: Embedding scope. Must be one of VECTOR_SCOPES.
             id: Entity or assertion ID the vector represents.
@@ -2847,6 +2867,53 @@ class SQLiteBackend:
                 does not match the scope's already-established dimension.
             StorageError: If persistence fails.
         """
+        self._upsert_vector(scope, id, vec, None)
+
+    @_synchronized
+    def vector_upsert_fingerprinted(
+        self, scope: str, id: str, vec: list[float], fingerprint: str
+    ) -> None:
+        """Insert or replace the vector for (scope, id) and record its fingerprint (ADR-0060).
+
+        The vector and the fingerprint are written in one transaction.
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            id: Entity or assertion ID the vector represents.
+            vec: Embedding vector.
+            fingerprint: Opaque string identifying what `vec` was embedded from.
+
+        Raises:
+            ValidationError: As `vector_upsert`.
+            StorageError: If persistence fails.
+        """
+        self._upsert_vector(scope, id, vec, fingerprint)
+
+    @_synchronized
+    def vector_fingerprints(self, scope: str, ids: Sequence[str]) -> dict[str, str]:
+        """Return the stored fingerprint of each id that has one (ADR-0060).
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            ids: Ids to look up; duplicates are allowed.
+
+        Returns:
+            Fingerprints keyed by id; ids without one are absent.
+        """
+        self._validate_scope(scope)
+        if not ids:
+            return {}
+        rows = self.conn.execute(
+            "SELECT id, fingerprint FROM vector_fingerprint"
+            " WHERE scope = ? AND id IN (SELECT value FROM json_each(?))",
+            (scope, json.dumps(list(ids))),
+        ).fetchall()
+        return {row["id"]: row["fingerprint"] for row in rows}
+
+    def _upsert_vector(
+        self, scope: str, id: str, vec: list[float], fingerprint: str | None
+    ) -> None:
+        """Write a vector, and set or clear its fingerprint, in one transaction."""
         self._validate_scope(scope)
         self._ensure_vector_table(scope, len(vec))
         table = f"vector_{scope}"
@@ -2870,6 +2937,16 @@ class SQLiteBackend:
                 "INSERT OR REPLACE INTO vector_id_map (scope, id, vec_rowid) VALUES (?, ?, ?)",
                 (scope, id, new_rowid),
             )
+            if fingerprint is None:
+                cursor.execute(
+                    "DELETE FROM vector_fingerprint WHERE scope = ? AND id = ?", (scope, id)
+                )
+            else:
+                cursor.execute(
+                    "INSERT OR REPLACE INTO vector_fingerprint (scope, id, fingerprint)"
+                    " VALUES (?, ?, ?)",
+                    (scope, id, fingerprint),
+                )
             if not was_in_transaction:
                 self.commit()
         except sqlite3.Error as e:

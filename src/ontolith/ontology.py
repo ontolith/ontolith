@@ -4,6 +4,7 @@ The Ontology class is the primary API surface for users. It wraps the storage
 backend and provides high-level methods for entities, assertions, and queries.
 """
 
+import hashlib
 import json
 import re
 from collections.abc import Sequence
@@ -64,7 +65,7 @@ from ontolith.identity import (
 from ontolith.identity.admin_event import AdminAction
 from ontolith.query import QueryBuilder
 from ontolith.schema import SchemaIR
-from ontolith.store.base import DEFAULT_NAMESPACE, StorageBackend
+from ontolith.store.base import DEFAULT_NAMESPACE, FingerprintedVectorBackend, StorageBackend
 from ontolith.store.redaction import ProposalRedaction, RedactionBackend, RedactionPlan
 
 if TYPE_CHECKING:
@@ -85,6 +86,17 @@ _FLOAT_RE = re.compile(r"[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9
 # back - a rejected multi-MB blob shouldn't be echoed in full into an
 # exception surfaced through REST/CLI.
 _MAX_VALUE_IN_ERROR = 200
+
+
+def _vector_fingerprint(embedder: Embedder, text: str) -> str:
+    """Identify what a vector is embedded from: embedder and text (ADR-0060).
+
+    JSON-encoding the parts keeps their boundaries unambiguous, and the
+    version prefix lets a later release change the recipe, which re-embeds
+    everything once.
+    """
+    payload = json.dumps(["v1", embedder.name, embedder.dim, text], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _value_for_error(value: str) -> str:
@@ -1677,14 +1689,18 @@ class Ontology:
             t = t.replace(tzinfo=UTC)
         return AsOfView(self.backend, t, self.namespace, embedder=self.embedder)
 
-    def reindex(self, concept: str | None = None) -> int:
+    def reindex(self, concept: str | None = None, *, force: bool = False) -> int:
         """Re-embed entities' Text content into the vector index (SPEC §11.3).
 
         No write path (propose/accept_proposal) auto-embeds on write — this
         is the only way vectors enter the index (ADR-0020 amendment). Safe
-        to call repeatedly: each call re-embeds and upserts, so it is
-        idempotent and picks up any Text assertions added since the last
-        call.
+        to call repeatedly, and picks up any Text assertions added since the
+        last call.
+
+        On a backend with the `FingerprintedVectorBackend` capability (both
+        shipped backends), an entity is re-embedded only if its text, or the
+        embedder's `name` or `dim`, changed since its vector was written
+        (ADR-0060). Otherwise every entity is re-embedded on every call.
 
         For each entity, concatenates its Text-typed active-assertion values
         (sorted by predicate then asserted_at) into one string and embeds
@@ -1698,9 +1714,13 @@ class Ontology:
         Args:
             concept: If set, only re-index entities of this concept.
                 Otherwise all entities in this namespace.
+            force: Re-embed every entity, even unchanged ones. Use it after
+                changing an embedder's model without changing its `name`.
 
         Returns:
-            Number of entities actually embedded (excludes skipped ones).
+            Number of entities embedded by this call. Entities with no Text
+            content and, unless `force`, unchanged entities are not counted,
+            so a call with nothing to do returns 0.
         """
         entities = self.backend.entities(namespace=self.namespace, concept=concept)
 
@@ -1713,17 +1733,37 @@ class Ontology:
             indexed_entities.append(entity)
             texts.append(text)
 
-        if not texts:
-            return 0
+        backend = self.backend
+        if not isinstance(backend, FingerprintedVectorBackend):
+            if not texts:
+                return 0
+            vectors = self.embedder.embed(texts)
+            embedded = 0
+            for entity, vector in zip(indexed_entities, vectors, strict=True):
+                if not any(vector):
+                    continue
+                backend.vector_upsert("entity", entity.id, vector)
+                embedded += 1
+            return embedded
 
-        vectors = self.embedder.embed(texts)
+        fingerprints = [_vector_fingerprint(self.embedder, text) for text in texts]
+        stored = (
+            {} if force else backend.vector_fingerprints("entity", [e.id for e in indexed_entities])
+        )
+        todo = [
+            (entity, text, fp)
+            for entity, text, fp in zip(indexed_entities, texts, fingerprints, strict=True)
+            if stored.get(entity.id) != fp
+        ]
+        if not todo:
+            return 0
+        vectors = self.embedder.embed([text for _, text, _ in todo])
         embedded = 0
-        for entity, vector in zip(indexed_entities, vectors, strict=True):
+        for (entity, _, fp), vector in zip(todo, vectors, strict=True):
             if not any(vector):
                 continue
-            self.backend.vector_upsert("entity", entity.id, vector)
+            backend.vector_upsert_fingerprinted("entity", entity.id, vector, fp)
             embedded += 1
-
         return embedded
 
     def _entity_text(self, entity: Entity) -> str | None:

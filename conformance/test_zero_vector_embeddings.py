@@ -49,6 +49,9 @@ def test_reindex_skips_entity_whose_text_has_nothing_to_embed(make_kb: KbFactory
     _person(kb, "!!!")
 
     assert kb.reindex() == 1
+    # Unchanged on the second call (ADR-0060); the tokenless entity is
+    # looked at again but still not counted.
+    assert kb.reindex() == 0
 
     # The tokenless entity never enters the index, so it can't sit at 0.5
     # similarity to every query.

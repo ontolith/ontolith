@@ -1171,6 +1171,30 @@ class TestReindex:
         assert result.exit_code == 0
         assert "Reindexed 1 entity." in result.output
 
+    def test_reindex_skips_unchanged_unless_forced(self, seeded_db: tuple[Path, str, str]) -> None:
+        db, author, entity_id = seeded_db
+        runner.invoke(
+            app,
+            [
+                "--db",
+                str(db),
+                "assert",
+                entity_id,
+                "Person.name",
+                "Ada",
+                "--type",
+                "Text",
+                "--author",
+                author,
+            ],
+        )
+        first = runner.invoke(app, ["--db", str(db), "reindex"])
+        second = runner.invoke(app, ["--db", str(db), "reindex"])
+        forced = runner.invoke(app, ["--db", str(db), "reindex", "--force"])
+        assert "Reindexed 1 entity." in first.output
+        assert "Reindexed 0 entities." in second.output
+        assert "Reindexed 1 entity." in forced.output
+
     def test_reindex_with_no_text_assertions_reports_zero(
         self, seeded_db: tuple[Path, str, str]
     ) -> None:

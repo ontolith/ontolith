@@ -121,6 +121,7 @@ _EXPECTED: dict[str, frozenset[str]] = {
         {
             "StorageBackend",
             "BulkEntityBackend",
+            "FingerprintedVectorBackend",
             "RedactionBackend",
             "RedactionPlan",
             "ProposalRedaction",
