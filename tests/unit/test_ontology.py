@@ -1316,15 +1316,21 @@ class TestReindex:
         assert org.id not in {entity_id for entity_id, _ in results}
 
     def test_reindex_is_idempotent(self, kb: Ontology) -> None:
-        """Calling reindex() repeatedly upserts (replaces), not duplicates."""
+        """Calling reindex() repeatedly upserts (replaces), not duplicates.
+
+        An unchanged entity is skipped (ADR-0060), so the second call embeds
+        nothing; a forced call re-embeds it in place.
+        """
         entity = kb.create_entity("Person", author="alice@example.com")
         kb.assert_literal(entity.id, "Person.name", "Ada", "Text", "alice@example.com")
 
         first = kb.reindex()
         second = kb.reindex()
+        forced = kb.reindex(force=True)
 
         assert first == 1
-        assert second == 1
+        assert second == 0
+        assert forced == 1
         vec = kb.embedder.embed(["Ada"])[0]
         results = kb.backend.vector_search("entity", vec, k=10)
         assert len(results) == 1
