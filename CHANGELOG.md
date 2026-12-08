@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   additions are optional; existing calls and responses are unchanged apart from the new field.
 
 ### Fixed
+- **An entity whose Text content was retracted kept matching semantic queries (#220, KI-121,
+  ADR-0061).** `reindex()` now removes the vector of an entity with nothing left to embed: no Text
+  content, or text that embeds to nothing. Backed by a new optional storage capability,
+  `ontolith.store.VectorDeleteBackend`, with `vector_delete(scope, ids)` on SQLite and DuckDB;
+  backends without it keep the old vector, as before.
 - **Text with nothing to embed scored 0.5 against every entity (#217, KI-120).** A semantic query
   whose text has no signal for the embedder (for the default `HashingEmbedder`, text with no word
   characters, such as `""` or `"!!!"`) now raises `ValidationError` (REST and GraphQL report a

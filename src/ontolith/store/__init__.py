@@ -6,6 +6,7 @@ from ontolith.store.base import (
     BulkEntityBackend,
     FingerprintedVectorBackend,
     StorageBackend,
+    VectorDeleteBackend,
 )
 from ontolith.store.redaction import (
     ErasureCounts,
@@ -18,6 +19,7 @@ __all__ = [
     "StorageBackend",
     "BulkEntityBackend",
     "FingerprintedVectorBackend",
+    "VectorDeleteBackend",
     "RedactionBackend",
     "RedactionPlan",
     "ProposalRedaction",

@@ -1001,10 +1001,44 @@ class FingerprintedVectorBackend(Protocol):
         ...
 
 
+@runtime_checkable
+class VectorDeleteBackend(Protocol):
+    """Optional storage capability: remove vectors by id (ADR-0061).
+
+    `Ontology.reindex()` uses it to remove the vector of an entity that no
+    longer has anything to embed. Not part of `StorageBackend`, so a backend
+    written against an earlier release keeps working: callers check
+    `isinstance(backend, VectorDeleteBackend)` and otherwise leave the
+    vector in place.
+
+    This removes vectors from search; it does not promise to remove their
+    bytes from storage. Removing personal data is erasure's job (ADR-0056).
+    """
+
+    def vector_delete(self, scope: str, ids: Sequence[str]) -> int:
+        """Remove the vectors of `ids` in `scope`, and any fingerprints they have.
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            ids: Ids whose vectors to remove; duplicates and ids with no
+                vector are allowed. Implementations must accept any number
+                of ids in one call.
+
+        Returns:
+            Number of vectors removed.
+
+        Raises:
+            ValidationError: scope is not in VECTOR_SCOPES.
+            StorageError: If the removal fails.
+        """
+        ...
+
+
 __all__ = [
     "StorageBackend",
     "BulkEntityBackend",
     "FingerprintedVectorBackend",
+    "VectorDeleteBackend",
     "VECTOR_SCOPES",
     "DEFAULT_NAMESPACE",
 ]
