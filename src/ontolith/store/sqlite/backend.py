@@ -1278,9 +1278,15 @@ class SQLiteBackend:
                     )
             for event in plan.retractions:
                 cur.execute(
+                    # KI-119: a window that has not started yet closes at its
+                    # own valid_from, never before it. julianday() compares
+                    # instants, so differing UTC offsets in the stored text
+                    # don't matter.
                     "UPDATE assertion SET status = 'retracted', "
-                    "valid_to = COALESCE(valid_to, ?) WHERE id = ?",
-                    (event.at.isoformat(), event.assertion_id),
+                    "valid_to = COALESCE(valid_to, CASE WHEN valid_from IS NOT NULL "
+                    "AND julianday(valid_from) > julianday(?) THEN valid_from ELSE ? END) "
+                    "WHERE id = ?",
+                    (event.at.isoformat(), event.at.isoformat(), event.assertion_id),
                 )
                 self.put_assertion_event(event)
             if plan.redact_natural_key:
