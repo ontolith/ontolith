@@ -1902,6 +1902,53 @@ class DuckDBBackend:
         return {row[0]: row[1] for row in rows}
 
     @_synchronized
+    def vector_delete(self, scope: str, ids: Sequence[str]) -> int:
+        """Remove the vectors of `ids` in `scope`, and their fingerprints (ADR-0061).
+
+        Fingerprints are removed first, so a failure part-way never leaves a
+        fingerprint without its vector.
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            ids: Ids whose vectors to remove; duplicates and unknown ids
+                are allowed.
+
+        Returns:
+            Number of vectors removed.
+
+        Raises:
+            ValidationError: scope is not in VECTOR_SCOPES.
+            StorageError: If the removal fails.
+        """
+        self._validate_scope(scope)
+        if not ids:
+            return 0
+        id_list = sorted(set(ids))
+        try:
+            self.conn.execute(
+                "DELETE FROM vector_fingerprint WHERE scope = ? AND id IN (SELECT unnest(?))",
+                [scope, id_list],
+            )
+            if (
+                self.conn.execute("SELECT 1 FROM vector_scope WHERE scope = ?", [scope]).fetchone()
+                is None
+            ):
+                return 0
+            # vector_{scope} is built from `scope`, validated above against
+            # the closed VECTOR_SCOPES set.
+            present = self.conn.execute(
+                f"SELECT count(*) FROM vector_{scope} WHERE id IN (SELECT unnest(?))",  # nosec B608
+                [id_list],
+            ).fetchone()
+            self.conn.execute(
+                f"DELETE FROM vector_{scope} WHERE id IN (SELECT unnest(?))",  # nosec B608
+                [id_list],
+            )
+        except duckdb.Error as e:
+            raise StorageError(f"Failed to delete vectors (scope={scope}): {e}") from e
+        return int(present[0]) if present is not None else 0
+
+    @_synchronized
     def vector_search(self, scope: str, vec: list[float], k: int) -> list[tuple[str, float]]:
         """Return the k nearest ids to vec within scope, ascending distance.
 

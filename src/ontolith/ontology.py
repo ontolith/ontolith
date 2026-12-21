@@ -65,7 +65,12 @@ from ontolith.identity import (
 from ontolith.identity.admin_event import AdminAction
 from ontolith.query import QueryBuilder
 from ontolith.schema import SchemaIR
-from ontolith.store.base import DEFAULT_NAMESPACE, FingerprintedVectorBackend, StorageBackend
+from ontolith.store.base import (
+    DEFAULT_NAMESPACE,
+    FingerprintedVectorBackend,
+    StorageBackend,
+    VectorDeleteBackend,
+)
 from ontolith.store.redaction import ProposalRedaction, RedactionBackend, RedactionPlan
 
 if TYPE_CHECKING:
@@ -1709,7 +1714,9 @@ class Ontology:
         "close" to other empty entities in `.semantic()` results. For the
         same reason, an entity whose text embeds to the zero vector (text
         with nothing to embed, such as punctuation only) is skipped too
-        (#217).
+        (#217). On a backend with the `VectorDeleteBackend` capability, a
+        skipped entity's existing vector is removed, so an entity whose
+        text was retracted stops matching `.semantic()` queries (ADR-0061).
 
         Args:
             concept: If set, only re-index entities of this concept.
@@ -1720,19 +1727,41 @@ class Ontology:
         Returns:
             Number of entities embedded by this call. Entities with no Text
             content and, unless `force`, unchanged entities are not counted,
-            so a call with nothing to do returns 0.
+            so a call with nothing to do returns 0. Removed vectors are not
+            counted either.
         """
         entities = self.backend.entities(namespace=self.namespace, concept=concept)
 
         indexed_entities = []
         texts = []
+        nothing_to_embed: list[str] = []
         for entity in entities:
             text = self._entity_text(entity)
             if text is None:
+                nothing_to_embed.append(entity.id)
                 continue
             indexed_entities.append(entity)
             texts.append(text)
 
+        embedded = self._embed_changed(indexed_entities, texts, force, nothing_to_embed)
+
+        backend = self.backend
+        if nothing_to_embed and isinstance(backend, VectorDeleteBackend):
+            backend.vector_delete("entity", nothing_to_embed)
+        return embedded
+
+    def _embed_changed(
+        self,
+        indexed_entities: list[Entity],
+        texts: list[str],
+        force: bool,
+        nothing_to_embed: list[str],
+    ) -> int:
+        """Embed and store each entity's text, skipping unchanged ones (ADR-0060).
+
+        Appends to `nothing_to_embed` every entity whose text embeds to the
+        zero vector (KI-120). Returns the number of vectors written.
+        """
         backend = self.backend
         if not isinstance(backend, FingerprintedVectorBackend):
             if not texts:
@@ -1741,6 +1770,7 @@ class Ontology:
             embedded = 0
             for entity, vector in zip(indexed_entities, vectors, strict=True):
                 if not any(vector):
+                    nothing_to_embed.append(entity.id)
                     continue
                 backend.vector_upsert("entity", entity.id, vector)
                 embedded += 1
@@ -1761,6 +1791,7 @@ class Ontology:
         embedded = 0
         for (entity, _, fp), vector in zip(todo, vectors, strict=True):
             if not any(vector):
+                nothing_to_embed.append(entity.id)
                 continue
             backend.vector_upsert_fingerprinted("entity", entity.id, vector, fp)
             embedded += 1

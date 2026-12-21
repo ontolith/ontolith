@@ -2537,7 +2537,23 @@ The `Embedder` contract maps text with no extractable signal to the zero vector 
 
 ### Fix
 
-`.semantic()` raises `ValidationError` when the query text embeds to the zero vector, on every interface. `reindex()` skips an entity whose text embeds to the zero vector, as it already skipped entities with no Text content, and no longer counts it. The check is on the vector, so it applies to any `Embedder`; the `Embedder` protocol is unchanged. Vectors in `conformance/test_zero_vector_embeddings.py`. Out of scope, unchanged: an entity indexed earlier keeps its old vector if its text later loses all content, as with an entity whose Text assertions are all retracted.
+`.semantic()` raises `ValidationError` when the query text embeds to the zero vector, on every interface. `reindex()` skips an entity whose text embeds to the zero vector, as it already skipped entities with no Text content, and no longer counts it. The check is on the vector, so it applies to any `Embedder`; the `Embedder` protocol is unchanged. Vectors in `conformance/test_zero_vector_embeddings.py`. Out of scope here: an entity indexed earlier kept its old vector if its text later lost all content, as with an entity whose Text assertions are all retracted. That is KI-121.
+
+---
+
+## KI-121 — An entity whose Text content was retracted kept matching semantic queries ✓ RESOLVED (Backlog)
+
+**Severity:** Correctness — stale semantic results
+**Milestone target:** Backlog — resolved without a milestone change
+**SPEC reference:** SPEC §11.3; ADR-0061; issue #220
+
+### Description
+
+`reindex()` skipped an entity with no active Text assertions, and an entity whose text embeds to the zero vector (KI-120), without touching its existing vector. An entity indexed earlier whose Text assertions were all retracted, or whose text changed to something with nothing to embed, kept its old vector, so `.semantic()` kept returning it and scoring it against content it no longer had. `StorageBackend` had no way to remove a vector.
+
+### Fix
+
+An optional `VectorDeleteBackend` capability with `vector_delete(scope, ids)`, implemented by SQLite and DuckDB, removes vectors and their fingerprints. `reindex()` removes the vector of every entity it looks at and doesn't embed. A backend without the capability keeps the old behaviour. Between a retraction and the next `reindex()` the old vector still matches, as with any change to an entity's text. Vectors in `conformance/test_stale_vectors.py`.
 
 ---
 

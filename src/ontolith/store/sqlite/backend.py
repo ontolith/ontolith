@@ -2955,6 +2955,64 @@ class SQLiteBackend:
             raise StorageError(f"Failed to upsert vector (scope={scope}, id={id}): {e}") from e
 
     @_synchronized
+    def vector_delete(self, scope: str, ids: Sequence[str]) -> int:
+        """Remove the vectors of `ids` in `scope`, and their fingerprints (ADR-0061).
+
+        vec0 only deletes by rowid, so the rowids come from `vector_id_map`.
+        The freed bytes stay in the file until it is compacted; erasure is
+        the path that removes them (ADR-0056).
+
+        Args:
+            scope: Embedding scope. Must be one of VECTOR_SCOPES.
+            ids: Ids whose vectors to remove; duplicates and unknown ids
+                are allowed.
+
+        Returns:
+            Number of vectors removed.
+
+        Raises:
+            ValidationError: scope is not in VECTOR_SCOPES.
+            StorageError: If the removal fails.
+        """
+        self._validate_scope(scope)
+        if not ids:
+            return 0
+        id_list = json.dumps(sorted(set(ids)))
+        try:
+            was_in_transaction = self._in_transaction
+            if not was_in_transaction:
+                self.begin()
+            cursor = self.conn.cursor()
+            cursor.execute(
+                "DELETE FROM vector_fingerprint"
+                " WHERE scope = ? AND id IN (SELECT value FROM json_each(?))",
+                (scope, id_list),
+            )
+            rows = cursor.execute(
+                "SELECT vec_rowid FROM vector_id_map"
+                " WHERE scope = ? AND id IN (SELECT value FROM json_each(?))",
+                (scope, id_list),
+            ).fetchall()
+            for row in rows:
+                # `scope` was validated against the closed VECTOR_SCOPES set.
+                cursor.execute(
+                    f"DELETE FROM vector_{scope} WHERE rowid = ?",  # nosec B608
+                    (row["vec_rowid"],),
+                )
+            cursor.execute(
+                "DELETE FROM vector_id_map"
+                " WHERE scope = ? AND id IN (SELECT value FROM json_each(?))",
+                (scope, id_list),
+            )
+            if not was_in_transaction:
+                self.commit()
+        except sqlite3.Error as e:
+            if not was_in_transaction:
+                self.rollback()
+            raise StorageError(f"Failed to delete vectors (scope={scope}): {e}") from e
+        return len(rows)
+
+    @_synchronized
     def vector_search(self, scope: str, vec: list[float], k: int) -> list[tuple[str, float]]:
         """Return the k nearest ids to vec within scope, ascending distance.
 
